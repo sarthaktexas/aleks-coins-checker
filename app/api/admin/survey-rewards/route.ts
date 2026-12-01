@@ -13,8 +13,8 @@ export const dynamic = "force-dynamic"
  * POST — preview or apply survey completion rewards.
  * Body: { text, period, sectionNumber, surveyName?, dryRun? }
  *
- * Excel/CSV table mode: a Name column + survey columns (column headers = survey names).
- * Legacy line mode: one name+score per line; requires surveyName.
+ * Excel/CSV table mode: first column = student ID; every other column = a survey
+ * (column headers = survey names). Legacy line mode requires surveyName.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -50,7 +50,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(
           {
             error:
-              "Survey name is required for a single-column list. Or upload Excel with a Name column and survey columns.",
+              "Survey name is required for a single-column list. Or upload Excel with student ID in column 1 and survey columns after it.",
             parseErrors: parsed.errors,
           },
           { status: 400 },
@@ -63,8 +63,8 @@ export async function POST(request: NextRequest) {
         {
           error:
             parsed.mode === "table"
-              ? "No valid scores found. Need a Name column and survey columns with 0 or 100."
-              : "No valid rows found. Each line needs a name and score 0 or 100.",
+              ? "No valid scores found. Need student ID in the first column and survey columns with 0 or 100."
+              : "No valid rows found. Each line needs a student ID and score 0 or 100.",
           parseErrors: parsed.errors,
           mode: parsed.mode,
         },

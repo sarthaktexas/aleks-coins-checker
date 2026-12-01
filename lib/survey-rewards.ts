@@ -103,7 +103,8 @@ export function nameMatchKeys(name: string): string[] {
   return [...keys]
 }
 
-const NAME_HEADER_RE = /^(name|student\s*name|full\s*name|student|learner|student\s*id|id)$/i
+const ID_HEADER_RE =
+  /^(student\s*id|studentid|abc\s*id|banner\s*id|id|sid|uteid|myutsa|learner\s*id|name|student\s*name|full\s*name|student|learner)$/i
 
 /** Split a CSV line, honoring double-quoted fields (e.g. "Smith, Jordan"). */
 export function parseCsvLine(line: string): string[] {
@@ -134,10 +135,6 @@ export function parseCsvLine(line: string): string[] {
   return out
 }
 
-function isNameHeader(cell: string): boolean {
-  return NAME_HEADER_RE.test(String(cell || "").trim())
-}
-
 function parseScoreCell(value: string): 0 | 100 | null {
   const v = String(value || "")
     .trim()
@@ -149,16 +146,28 @@ function parseScoreCell(value: string): 0 | 100 | null {
   return null
 }
 
+/** True when the row looks like a header: col0 is ID label and/or other cols aren't scores. */
+function looksLikeSurveyTableHeader(cells: string[]): boolean {
+  if (cells.length < 2) return false
+  const first = String(cells[0] || "").trim()
+  const surveyHeaders = cells.slice(1).map((c) => String(c || "").trim()).filter(Boolean)
+  if (surveyHeaders.length === 0) return false
+  if (ID_HEADER_RE.test(first)) return true
+  // Survey headers should be names, not 0/100 values
+  const scoreLike = surveyHeaders.filter((c) => parseScoreCell(c) !== null).length
+  return scoreLike < surveyHeaders.length
+}
+
 /**
  * Parse pasted text / CSV / Excel-as-CSV.
  *
  * Wide table (preferred for multi-survey Excel):
- *   Name, Survey 1, Survey 2, End of Course
- *   "Smith, Jordan", 100, 0, 100
- * → student names from the Name column; each other column header is the survey name.
+ *   Student ID, Survey 1, Survey 2, End of Course
+ *   abc123, 100, 0, 100
+ * → first column = student ID; every other column header = survey name.
  *
  * Legacy lines:
- *   Smith, Jordan, 100
+ *   abc123, 100
  */
 export function parseSurveyUpload(text: string): SurveyUploadParseResult {
   const lines = String(text || "").split(/\r?\n/)
@@ -169,7 +178,7 @@ export function parseSurveyUpload(text: string): SurveyUploadParseResult {
     const raw = lines[i].trim()
     if (!raw) continue
     const cells = parseCsvLine(raw)
-    if (cells.some(isNameHeader) && cells.length >= 2) {
+    if (looksLikeSurveyTableHeader(cells)) {
       headerIndex = i
       headerCells = cells
       break
@@ -177,18 +186,15 @@ export function parseSurveyUpload(text: string): SurveyUploadParseResult {
   }
 
   if (headerIndex >= 0) {
-    const nameIdx = headerCells.findIndex(isNameHeader)
+    // First column is always student ID; every other column is a survey.
     const surveyCols: Array<{ index: number; name: string }> = []
-    for (let c = 0; c < headerCells.length; c++) {
-      if (c === nameIdx) continue
+    for (let c = 1; c < headerCells.length; c++) {
       const label = headerCells[c].trim()
       if (!label) continue
-      // Skip generic score-only headers when it's a 2-column Name,Score sheet —
-      // those still count as a survey named from the column if it isn't just "score".
       surveyCols.push({ index: c, name: label })
     }
 
-    if (nameIdx >= 0 && surveyCols.length > 0) {
+    if (surveyCols.length > 0) {
       const rows: SurveyScoreRow[] = []
       const errors: string[] = []
       const surveyNames = surveyCols.map((s) => s.name)
@@ -197,9 +203,9 @@ export function parseSurveyUpload(text: string): SurveyUploadParseResult {
         const raw = lines[i].trim()
         if (!raw) continue
         const cells = parseCsvLine(raw)
-        const rawName = (cells[nameIdx] || "").replace(/^["']|["']$/g, "").trim()
-        if (!rawName) {
-          errors.push(`Line ${i + 1}: missing name in Name column`)
+        const studentId = (cells[0] || "").replace(/^["']|["']$/g, "").trim()
+        if (!studentId) {
+          errors.push(`Line ${i + 1}: missing student ID in first column`)
           continue
         }
 
@@ -209,12 +215,12 @@ export function parseSurveyUpload(text: string): SurveyUploadParseResult {
           const score = parseScoreCell(cell)
           if (score === null) {
             errors.push(
-              `Line ${i + 1} (${rawName} / ${col.name}): score must be 0 or 100, got "${cell}"`,
+              `Line ${i + 1} (${studentId} / ${col.name}): score must be 0 or 100, got "${cell}"`,
             )
             continue
           }
           rows.push({
-            rawName,
+            rawName: studentId,
             score,
             lineNumber: i + 1,
             surveyName: col.name,
@@ -226,7 +232,7 @@ export function parseSurveyUpload(text: string): SurveyUploadParseResult {
     }
   }
 
-  // Legacy: one name + score per line (survey name comes from the form).
+  // Legacy: one id/name + score per line (survey name comes from the form).
   const legacy = parseSurveyScoreText(text)
   return {
     mode: "lines",

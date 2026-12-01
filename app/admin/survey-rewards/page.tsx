@@ -61,7 +61,13 @@ function looksLikeSurveyTable(text: string): boolean {
     if (!trimmed) continue
     const cells = trimmed.split(/[,\t]/).map((c) => c.trim().replace(/^"|"$/g, ""))
     if (cells.length < 2) return false
-    return cells.some((c) => /^(name|student\s*name|full\s*name|student|learner|student\s*id|id)$/i.test(c))
+    const first = cells[0]
+    if (/^(student\s*id|studentid|id|sid|name|student)/i.test(first)) return true
+    // Header row: later cells are survey names, not 0/100 scores
+    const rest = cells.slice(1).filter(Boolean)
+    if (rest.length === 0) return false
+    const scoreLike = rest.filter((c) => c === "0" || c === "100").length
+    return scoreLike < rest.length
   }
   return false
 }
@@ -120,14 +126,14 @@ export default function SurveyRewardsPage() {
         const csv = XLSX.utils.sheet_to_csv(sheet)
         setText(csv)
         setSuccess(
-          `Loaded ${file.name}. If it has a Name column, each other column is a survey name. Preview before awarding.`,
+          `Loaded ${file.name}. First column = student ID; other column headers = survey names. Preview before awarding.`,
         )
         return
       }
       const content = await file.text()
       setText(content)
       setSuccess(
-        `Loaded ${file.name}. If it has a Name column, each other column is a survey name. Preview before awarding.`,
+        `Loaded ${file.name}. First column = student ID; other column headers = survey names. Preview before awarding.`,
       )
     } catch {
       setError("Could not read that file. Try CSV or paste the list instead.")
@@ -152,7 +158,7 @@ export default function SurveyRewardsPage() {
     const tableMode = looksLikeSurveyTable(text)
     if (!tableMode && !surveyName.trim()) {
       setError(
-        "Enter a survey name, or upload Excel/CSV with a Name column and survey columns (headers = survey names).",
+        "Enter a survey name, or upload Excel/CSV with student ID in the first column and survey columns after it.",
       )
       return
     }
@@ -267,8 +273,8 @@ export default function SurveyRewardsPage() {
           <h1 className="text-xl font-semibold text-utsa-midnight">Survey Rewards</h1>
           <p className="text-sm text-utsa-muted">
             Score 100 earns +{SURVEY_COMPLETE_COINS} coins and one badge per survey (max {SURVEY_BADGE_LIMIT}).
-            Put all surveys in one Excel — use a <span className="font-medium">Name</span> column; other
-            column headers are the survey names.
+            Put all surveys in one Excel — <span className="font-medium">first column = student ID</span>;
+            every other column header is a survey name.
           </p>
         </div>
         <BadgeShield kind="survey_complete" unlocked className="h-16 w-14 shrink-0" />
@@ -294,10 +300,10 @@ export default function SurveyRewardsPage() {
             <p className="font-medium">How to format the list</p>
             <p className="mt-1 text-sky-900">
               <strong>Excel / CSV (preferred):</strong>{" "}
-              <code className="rounded bg-white/80 px-1">Name, Survey 1, Survey 2, …</code> with scores{" "}
-              <strong>0</strong> or <strong>100</strong>. Column headers are the survey names.{" "}
-              <strong>Single list:</strong> enter a survey name below and use{" "}
-              <code className="rounded bg-white/80 px-1">Last, First, 100</code>.
+              <code className="rounded bg-white/80 px-1">Student ID, Survey 1, Survey 2, …</code> with
+              scores <strong>0</strong> or <strong>100</strong>. First column is the student ID; other
+              headers are survey names. <strong>Single list:</strong> enter a survey name below and use{" "}
+              <code className="rounded bg-white/80 px-1">abc123, 100</code>.
             </p>
           </div>
         </div>
@@ -314,8 +320,8 @@ export default function SurveyRewardsPage() {
               className="border-utsa-border focus-visible:ring-utsa-orange"
             />
             <p className="text-xs text-utsa-muted">
-              Not needed when the file has a Name column + survey columns · +{SURVEY_COMPLETE_COINS}{" "}
-              coins · cap {SURVEY_BADGE_LIMIT}
+              Not needed for Excel with ID + survey columns · +{SURVEY_COMPLETE_COINS} coins · cap{" "}
+              {SURVEY_BADGE_LIMIT}
             </p>
           </div>
           <div className="space-y-1.5">
@@ -375,7 +381,7 @@ export default function SurveyRewardsPage() {
           </div>
           <Textarea
             id="survey-list"
-            placeholder={'Name, Survey 1, Survey 2\n"Smith, Jordan",100,0\n"Lee, Alex",100,100'}
+            placeholder={"Student ID, Survey 1, Survey 2\nabc123,100,0\ndef456,100,100"}
             value={text}
             onChange={(e) => setText(e.target.value)}
             disabled={busy}
