@@ -15,6 +15,7 @@ import {
   SlidersHorizontal,
   Rocket,
   History,
+  ListOrdered,
 } from "lucide-react"
 import Link from "next/link"
 import { useAdminAuth } from "@/components/admin-auth-provider"
@@ -102,6 +103,7 @@ export default function AdminDashboard() {
     ...(user.role === "professor"
       ? [{ title: "Bug Reports", href: "/admin/bug-reports", icon: Bug }]
       : []),
+    { title: "Coin Totals", href: "/admin/coin-totals", icon: ListOrdered },
     { title: "Coin Adjustments", href: "/admin/coin-adjustments", icon: Coins },
     { title: "Email Students", href: "/admin/email-students", icon: Mail },
     ...(user.role === "professor"

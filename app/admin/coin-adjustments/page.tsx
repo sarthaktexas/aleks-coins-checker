@@ -1,6 +1,7 @@
 "use client"
 
 import { useMemo, useState, useEffect } from "react"
+import Link from "next/link"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -307,6 +308,9 @@ export default function AdminCoinAdjustmentsPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2 items-center">
+          <Button size="sm" variant="outline" asChild className="border-utsa-border">
+            <Link href="/admin/coin-totals">View totals</Link>
+          </Button>
           <Button
             size="sm"
             variant="outline"

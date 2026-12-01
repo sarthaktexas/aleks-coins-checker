@@ -20,6 +20,7 @@ const NAV_ITEMS = [
   { href: "/admin/view-overrides", label: "Overrides" },
   { href: "/admin/requests", label: "Requests" },
   { href: "/admin/bug-reports", label: "Bugs", professorOnly: true },
+  { href: "/admin/coin-totals", label: "Totals" },
   { href: "/admin/coin-adjustments", label: "Coins" },
   { href: "/admin/survey-rewards", label: "Survey" },
   { href: "/admin/badges", label: "Badges", professorOnly: true },
