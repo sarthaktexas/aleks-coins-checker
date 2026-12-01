@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Trophy, CheckCircle, AlertTriangle, Loader2 } from "lucide-react"
 import { BadgeShield } from "@/components/badge-shield"
-import { SURVEY_COMPLETE_COINS } from "@/lib/badge-constants"
+import { SURVEY_BADGE_LIMIT, SURVEY_COMPLETE_COINS } from "@/lib/badge-constants"
 import Link from "next/link"
 
 type BadgeStats = {
@@ -207,19 +207,21 @@ export default function BadgesAdmin() {
                 <div className="flex-1">
                   <h3 className="font-semibold text-sky-950">Survey Complete Badge</h3>
                   <p className="text-sm text-sky-900 mt-1">
-                    Score 100 on the course survey (uploaded by an admin)
+                    Score 100 on a named course survey (uploaded by an admin)
                   </p>
                   <div className="mt-2 pt-2 border-t border-sky-200">
                     <p className="text-sm font-medium text-sky-950">Reward:</p>
                     <p className="text-sm text-sky-900">
-                      +{SURVEY_COMPLETE_COINS} coins (configurable at upload) + badge
+                      +{SURVEY_COMPLETE_COINS} coins per survey · stack up to {SURVEY_BADGE_LIMIT}{" "}
+                      badges
                     </p>
                     <p className="text-xs text-sky-800 mt-1">
                       Award from the{" "}
                       <Link href="/admin/survey-rewards" className="underline font-medium">
                         Survey Rewards
                       </Link>{" "}
-                      page. Once per student.
+                      page. One badge per survey name; the {SURVEY_BADGE_LIMIT}th unlocks the full
+                      set.
                     </p>
                   </div>
                 </div>

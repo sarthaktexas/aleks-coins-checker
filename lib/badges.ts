@@ -3,6 +3,7 @@ import { parsePeriodKey } from "@/lib/exam-periods"
 import { toDateOnly, totalCoinsFromDailyLog } from "@/lib/day-credits"
 import {
   GRAND_MASTER_COIN_THRESHOLD,
+  SURVEY_BADGE_LIMIT,
   SURVEY_COMPLETE_COINS,
 } from "@/lib/badge-constants"
 import {
@@ -36,7 +37,7 @@ export type BadgeType =
   | "grand_master"
   | "survey_complete"
 
-export { GRAND_MASTER_COIN_THRESHOLD, SURVEY_COMPLETE_COINS }
+export { GRAND_MASTER_COIN_THRESHOLD, SURVEY_BADGE_LIMIT, SURVEY_COMPLETE_COINS }
 
 export type Badge = {
   id: number
@@ -118,10 +119,10 @@ export const BADGE_DEFINITIONS: BadgeDefinition[] = [
   {
     type: "survey_complete",
     name: "Survey Complete",
-    description: "Score 100 on the course survey",
+    description: `Score 100 on a course survey (up to ${SURVEY_BADGE_LIMIT})`,
     icon: "📋",
-    requirement: 100,
-    reward: `+${SURVEY_COMPLETE_COINS} coins`,
+    requirement: SURVEY_BADGE_LIMIT,
+    reward: `+${SURVEY_COMPLETE_COINS} coins each`,
   },
 ]
 
@@ -208,10 +209,11 @@ export async function ensureBadgesSchema() {
     WHERE badge_type = 'grand_master'
   `
 
-  // Survey completion unlocks once, ever.
+  // Surveys used to be once-ever; allow one badge per survey key (stored in period), up to SURVEY_BADGE_LIMIT.
+  await sql`DROP INDEX IF EXISTS idx_student_badges_survey_once`
   await sql`
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_student_badges_survey_once
-    ON student_badges (student_id)
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_student_badges_survey_per_key
+    ON student_badges (student_id, period)
     WHERE badge_type = 'survey_complete'
   `
   badgesSchemaReady = true
@@ -497,21 +499,49 @@ export async function hasGrandMasterBadge(studentId: string): Promise<boolean> {
 }
 
 /**
- * Check if a student already has the Survey Complete badge (once, ever)
+ * How many survey badges a student has earned (cap is SURVEY_BADGE_LIMIT).
  */
-export async function hasSurveyBadge(studentId: string): Promise<boolean> {
+export async function countSurveyBadges(studentId: string): Promise<number> {
+  try {
+    const result = await sql`
+      SELECT COUNT(*)::int AS count
+      FROM student_badges
+      WHERE student_id = ${studentId.toLowerCase()}
+        AND badge_type = 'survey_complete'
+    `
+    return Number(result.rows[0]?.count || 0)
+  } catch (error) {
+    console.error("Error counting survey badges:", error)
+    return 0
+  }
+}
+
+/**
+ * True when this student already has a badge for the given survey key
+ * (stored in student_badges.period as `survey:<slug>`).
+ */
+export async function hasSurveyBadgeForKey(
+  studentId: string,
+  surveyKey: string,
+): Promise<boolean> {
   try {
     const result = await sql`
       SELECT id FROM student_badges
       WHERE student_id = ${studentId.toLowerCase()}
         AND badge_type = 'survey_complete'
+        AND period = ${surveyKey}
       LIMIT 1
     `
     return result.rows.length > 0
   } catch (error) {
-    console.error("Error checking survey badge:", error)
+    console.error("Error checking survey badge key:", error)
     return false
   }
+}
+
+/** @deprecated Prefer countSurveyBadges / hasSurveyBadgeForKey */
+export async function hasSurveyBadge(studentId: string): Promise<boolean> {
+  return (await countSurveyBadges(studentId)) > 0
 }
 
 /**
