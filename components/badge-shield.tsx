@@ -52,7 +52,8 @@ function defaultBanner(kind: Exclude<ShieldKind, "mystery">) {
   if (normalized === "holiday_winter") return "WB"
   if (normalized === "holiday_july4") return "4th"
   if (normalized === "holiday_spring") return "SB"
-  if (normalized === "survey_complete") return "SV"
+  // Overridden by BadgeShelf with the stack count (1–5) when unlocked.
+  if (normalized === "survey_complete") return "1"
   return "GM"
 }
 

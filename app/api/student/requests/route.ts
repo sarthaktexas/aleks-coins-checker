@@ -226,6 +226,7 @@ export async function POST(request: NextRequest) {
         const adjustmentsByPeriod = new Map<string, number>()
         let globalAdjustments = 0
         
+        const matchedAdjustmentKeys = new Set<string>()
         adjustmentsResult.rows.forEach(adj => {
           if (adj.period === '__GLOBAL__' || adj.period === null || adj.period === undefined) {
             globalAdjustments += adj.adjustment_amount
@@ -249,6 +250,7 @@ export async function POST(request: NextRequest) {
           if (studentWithOverrides) {
             // Get period-specific adjustment for this period (same as student route)
             const periodKey = `${periodData.period}_${periodData.section}`
+            matchedAdjustmentKeys.add(periodKey)
             const periodAdjustment = adjustmentsByPeriod.get(periodKey) || 0
             
             // Calculate total coins for this period: coins + period adjustment (same as student route)
@@ -256,10 +258,16 @@ export async function POST(request: NextRequest) {
             totalCoinsFromPeriods += periodTotalCoins
           }
         }
+
+        // Include survey/manual adjustments whose section string didn't match a roster row
+        let unmatchedAdjustments = 0
+        for (const [key, amount] of adjustmentsByPeriod.entries()) {
+          if (!matchedAdjustmentKeys.has(key)) unmatchedAdjustments += amount
+        }
         
         // Calculate current total (before this redemption)
         // Same formula as student route: sum of (period coins + period adjustments) + global adjustments
-        const currentTotal = Math.max(0, totalCoinsFromPeriods + globalAdjustments)
+        const currentTotal = Math.max(0, totalCoinsFromPeriods + globalAdjustments + unmatchedAdjustments)
         
         // Check if student has enough coins
         if (currentTotal < coinDeduction) {

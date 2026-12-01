@@ -625,6 +625,8 @@ export async function applySurveyRewards(options: {
         continue
       }
 
+      // Attribute coins to the student's real section so totals/leaderboards match.
+      const adjustmentSection = entry.sectionNumber || sectionNumber
       await sql`
         INSERT INTO coin_adjustments (
           student_id,
@@ -640,7 +642,7 @@ export async function applySurveyRewards(options: {
           ${entry.studentId},
           ${entry.name || entry.studentId},
           ${period},
-          ${sectionNumber},
+          ${adjustmentSection},
           ${coinAmount},
           ${coinReason},
           ${adminEmail},

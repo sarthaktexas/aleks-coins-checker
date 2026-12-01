@@ -132,11 +132,14 @@ function StackedSameShields({
   unlocked,
   count,
   maxStack = 3,
+  mark,
 }: {
   kind: Exclude<ShieldKind, "mystery">
   unlocked: boolean
   count: number
   maxStack?: number
+  /** Banner text on the front-most shield (e.g. survey stack "1"). */
+  mark?: string
 }) {
   const [fanned, setFanned] = useState(false)
   const stackCount = unlocked ? Math.max(1, Math.min(count, maxStack)) : 1
@@ -154,6 +157,7 @@ function StackedSameShields({
     >
       {Array.from({ length: stackCount }, (_, index) => {
         const pose = stackPose(stackCount, index)
+        const isFront = index === stackCount - 1
         return (
           <div
             key={`${kind}-${index}`}
@@ -167,6 +171,7 @@ function StackedSameShields({
               kind={kind}
               unlocked={unlocked}
               instanceKey={`${kind}-${index}`}
+              mark={isFront ? mark : undefined}
               className={SHIELD_CLASS}
             />
           </div>
@@ -302,6 +307,10 @@ export function BadgeShelf({
                       ? 1
                       : 0
               const maxStack = slot.kind === "survey_complete" ? SURVEY_BADGE_LIMIT : 3
+              const surveyMark =
+                slot.kind === "survey_complete" && unlocked
+                  ? String(Math.max(1, surveyCount))
+                  : undefined
 
               return (
                 <div
@@ -313,6 +322,7 @@ export function BadgeShelf({
                     unlocked={unlocked}
                     count={stackCount}
                     maxStack={maxStack}
+                    mark={surveyMark}
                   />
                 </div>
               )
@@ -366,24 +376,24 @@ export function BadgeShelf({
 
               const unlocked = earned.has(slot.kind)
               const repeated = slot.kind === "streak_10_day" && tenDayPeriods >= 2
-              const surveyRepeated = slot.kind === "survey_complete" && surveyCount >= 1
+              const isSurvey = slot.kind === "survey_complete"
+              const surveyRepeated = isSurvey && surveyCount >= 1
               const grandProgress =
                 slot.kind === "grand_master" ? Math.min(semesterCoins, slot.requirement) : 0
-              const progress = repeated
-                ? Math.round((Math.min(tenDayPeriods, 3) / 3) * 100)
-                : surveyRepeated
-                  ? Math.round((surveyCount / SURVEY_BADGE_LIMIT) * 100)
+              // Survey progress is always N/5 (badges earned), never score 100/100.
+              const progress = isSurvey
+                ? Math.round((surveyCount / SURVEY_BADGE_LIMIT) * 100)
+                : repeated
+                  ? Math.round((Math.min(tenDayPeriods, 3) / 3) * 100)
                   : unlocked
                     ? 100
                     : slot.kind === "grand_master"
                       ? Math.round((grandProgress / slot.requirement) * 100)
-                      : slot.kind === "survey_complete"
-                        ? 0
-                        : Math.min(100, Math.round((maxStreak / slot.requirement) * 100))
-              const progressLabel = repeated
-                ? `${Math.min(tenDayPeriods, 3)}/3`
-                : slot.kind === "survey_complete"
-                  ? `${surveyCount}/${SURVEY_BADGE_LIMIT}`
+                      : Math.min(100, Math.round((maxStreak / slot.requirement) * 100))
+              const progressLabel = isSurvey
+                ? `${surveyCount}/${SURVEY_BADGE_LIMIT}`
+                : repeated
+                  ? `${Math.min(tenDayPeriods, 3)}/3`
                   : slot.kind === "grand_master"
                     ? `${Math.min(semesterCoins, slot.requirement)}/${slot.requirement}`
                     : `${unlocked ? slot.requirement : Math.min(maxStreak, slot.requirement)}/${slot.requirement}`
@@ -394,7 +404,7 @@ export function BadgeShelf({
                   : surveyRepeated
                     ? surveyCount >= SURVEY_BADGE_LIMIT
                       ? `All ${SURVEY_BADGE_LIMIT} unlocked`
-                      : `Unlocked ${surveyCount}×`
+                      : `${surveyCount}/${SURVEY_BADGE_LIMIT} unlocked`
                     : "Unlocked"
 
               return (

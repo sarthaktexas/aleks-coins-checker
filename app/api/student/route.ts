@@ -620,6 +620,23 @@ export async function POST(request: NextRequest) {
       }
     }))
 
+    // Adjustments whose period_section key doesn't match any loaded roster row
+    // (e.g. survey coins saved under a slightly different section string) still count.
+    const matchedAdjustmentKeys = new Set(
+      periodsData.map((p) => `${p.period}_${p.section}`),
+    )
+    let unmatchedAdjustments = 0
+    for (const [key, amount] of adjustmentsByPeriod.entries()) {
+      if (!matchedAdjustmentKeys.has(key)) unmatchedAdjustments += amount
+    }
+    // Fold unmatched into the most recent period so period UI / "this period" stay consistent.
+    if (unmatchedAdjustments !== 0 && periodsData.length > 0) {
+      periodsData[0].coinAdjustment =
+        (periodsData[0].coinAdjustment || 0) + unmatchedAdjustments
+      periodsData[0].totalCoins =
+        (periodsData[0].totalCoins || 0) + unmatchedAdjustments
+    }
+
     // Calculate total coins across all periods with period-specific adjustments
     // Then add global adjustments (redemptions) which deduct from the total, not individual periods
     const totalCoinsFromPeriods = periodsData.reduce((sum, p) => sum + p.totalCoins, 0)
@@ -632,9 +649,12 @@ export async function POST(request: NextRequest) {
       ? allPeriods[0].section 
       : (periodInfo?.section_number || 'default')
     
-    // Get current period adjustment
+    // Get current period adjustment (includes any unmatched folded into the latest period above)
     const currentPeriodKey = `${periodInfo?.period || 'Unknown'}_${studentSectionNumber}`
-    const currentPeriodAdjustment = adjustmentsByPeriod.get(currentPeriodKey) || 0
+    let currentPeriodAdjustment = adjustmentsByPeriod.get(currentPeriodKey) || 0
+    if (periodsData.length > 0 && periodsData[0].period === (periodInfo?.period || 'Unknown')) {
+      currentPeriodAdjustment = periodsData[0].coinAdjustment || 0
+    }
     
     // Get all requests for this student in one query
     let pendingRequests: any[] = []

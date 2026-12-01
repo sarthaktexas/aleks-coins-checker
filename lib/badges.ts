@@ -601,6 +601,7 @@ export async function getStudentSemesterCoins(studentId: string, periodKey: stri
 
     // One contribution per exam period: best section by (multiplied coins + adjustments)
     const coinsByPeriod = new Map<string, number>()
+    const matchedAdjustmentKeys = new Set<string>()
 
     for (const row of latestByPeriodSection.values()) {
       let studentData: any = row.data
@@ -616,14 +617,21 @@ export async function getStudentSemesterCoins(studentId: string, periodKey: stri
 
       const effectiveLog = dailyLogWithOverrides(normalizedId, student.dailyLog, overrides)
       const periodCoins = totalCoinsFromDailyLog(effectiveLog, multiplierFromDate)
-      const adjustment =
-        adjustmentsByPeriodSection.get(`${row.period}_${row.section_number}`) || 0
+      const adjKey = `${row.period}_${row.section_number}`
+      matchedAdjustmentKeys.add(adjKey)
+      const adjustment = adjustmentsByPeriodSection.get(adjKey) || 0
       const periodTotal = periodCoins + adjustment
       const existing = coinsByPeriod.get(row.period) || 0
       if (periodTotal > existing) coinsByPeriod.set(row.period, periodTotal)
     }
 
-    let total = 0
+    // Survey/manual adjustments that didn't match a roster section still count once.
+    let unmatched = 0
+    for (const [key, amount] of adjustmentsByPeriodSection.entries()) {
+      if (!matchedAdjustmentKeys.has(key)) unmatched += amount
+    }
+
+    let total = unmatched
     for (const coins of coinsByPeriod.values()) total += coins
     return total
   } catch (error) {
