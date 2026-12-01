@@ -341,21 +341,23 @@ export function BadgeShelf({
                       {unlocked
                         ? names.length > 1
                           ? names.join(" · ")
-                          : `${slot.reward}${holidayDaysCompleted > 0 ? ` · ${holidayDaysCompleted} day${holidayDaysCompleted === 1 ? "" : "s"}` : ""}`
+                          : slot.reward
                         : "Earn by working a holiday"}
                     </p>
                     <div className="mx-auto mt-1.5 max-w-[5.5rem] sm:max-w-[7rem]">
                       <div className="mb-1 flex justify-between text-[9px] text-utsa-muted sm:text-[10px]">
                         <span>
-                          {unlocked ? `${holidayKinds.length}/${HOLIDAY_BADGE_TYPES.length}` : `0/1`}
+                          {holidayDaysCompleted > 0
+                            ? `${holidayDaysCompleted} day${holidayDaysCompleted === 1 ? "" : "s"}`
+                            : "0 days"}
                         </span>
-                        <span>{unlocked ? Math.round((holidayKinds.length / HOLIDAY_BADGE_TYPES.length) * 100) : 0}%</span>
+                        <span>{unlocked ? 100 : 0}%</span>
                       </div>
                       <div className="h-1.5 overflow-hidden rounded-full bg-black/10">
                         <div
                           className={`h-full rounded-full ${unlocked ? "bg-emerald-500" : "bg-emerald-600"}`}
                           style={{
-                            width: `${unlocked ? Math.round((holidayKinds.length / HOLIDAY_BADGE_TYPES.length) * 100) : 0}%`,
+                            width: `${unlocked ? 100 : 0}%`,
                           }}
                         />
                       </div>
