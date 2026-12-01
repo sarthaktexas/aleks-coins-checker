@@ -6,8 +6,16 @@ export const GRAND_MASTER_COIN_THRESHOLD = 100
 /** Coins awarded when a student qualifies on a holiday special day (total, not 1+5). */
 export const HOLIDAY_COINS_PER_DAY = 5
 
-/** Default coins awarded when a student scores 100 on the course survey. */
-export const SURVEY_COMPLETE_COINS = 10
+/** Coins awarded for each survey scored 100. */
+export const SURVEY_COMPLETE_COINS = 5
 
-/** Coin-adjustment reason used for survey completion rewards (idempotent matching). */
-export const SURVEY_COIN_REASON = "Badge earned: Survey Complete"
+/** Max survey badges a student can stack (one per distinct survey). */
+export const SURVEY_BADGE_LIMIT = 5
+
+/** Coin-adjustment reason prefix for survey completion rewards. */
+export const SURVEY_COIN_REASON_PREFIX = "Badge earned: Survey Complete"
+
+export function surveyCoinReason(surveyName: string): string {
+  const label = String(surveyName || "").trim()
+  return label ? `${SURVEY_COIN_REASON_PREFIX} (${label})` : SURVEY_COIN_REASON_PREFIX
+}

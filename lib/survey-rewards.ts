@@ -1,12 +1,14 @@
 import { sql } from "@vercel/postgres"
 import {
   awardBadge,
+  countSurveyBadges,
   ensureBadgesSchema,
-  hasSurveyBadge,
+  hasSurveyBadgeForKey,
 } from "@/lib/badges"
 import {
+  SURVEY_BADGE_LIMIT,
   SURVEY_COMPLETE_COINS,
-  SURVEY_COIN_REASON,
+  surveyCoinReason,
 } from "@/lib/badge-constants"
 import { bustStudentDataCache } from "@/lib/student-cache"
 
@@ -23,6 +25,7 @@ export type SurveyMatchResult = {
   status:
     | "awarded"
     | "already_awarded"
+    | "at_cap"
     | "skipped_zero"
     | "not_found"
     | "ambiguous"
@@ -30,7 +33,19 @@ export type SurveyMatchResult = {
   studentId?: string
   studentName?: string
   coinsAwarded?: number
+  surveyCount?: number
   message?: string
+}
+
+/** Normalize a human survey name into the badge period key (`survey:slug`). */
+export function normalizeSurveyKey(surveyName: string): string {
+  const slug = String(surveyName || "")
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+  return slug ? `survey:${slug}` : ""
 }
 
 export type SurveyRosterEntry = {
@@ -243,23 +258,27 @@ export function resolveSurveyMatch(
 }
 
 /**
- * Award survey badge + coins for score-100 students. Idempotent per student.
+ * Award survey badge + coins for score-100 students.
+ * One badge per survey name (up to SURVEY_BADGE_LIMIT), +SURVEY_COMPLETE_COINS each.
  */
 export async function applySurveyRewards(options: {
   rows: SurveyScoreRow[]
   period: string
   sectionNumber: string
-  coinAmount?: number
+  surveyName: string
   adminEmail: string
   dryRun?: boolean
 }): Promise<{
   results: SurveyMatchResult[]
   awarded: number
   alreadyAwarded: number
+  atCap: number
   skippedZero: number
   notFound: number
   ambiguous: number
   coinsAwarded: number
+  surveyKey: string
+  surveyName: string
 }> {
   const {
     rows,
@@ -268,13 +287,13 @@ export async function applySurveyRewards(options: {
     adminEmail,
     dryRun = false,
   } = options
-  const coinAmount =
-    typeof options.coinAmount === "number" && Number.isFinite(options.coinAmount)
-      ? Math.round(options.coinAmount)
-      : SURVEY_COMPLETE_COINS
+  const surveyName = String(options.surveyName || "").trim()
+  const surveyKey = normalizeSurveyKey(surveyName)
+  const coinAmount = SURVEY_COMPLETE_COINS
+  const coinReason = surveyCoinReason(surveyName)
 
-  if (coinAmount < 1 || coinAmount > 100) {
-    throw new Error("Coin amount must be between 1 and 100")
+  if (!surveyName || !surveyKey) {
+    throw new Error("Survey name is required")
   }
 
   await ensureBadgesSchema()
@@ -283,10 +302,14 @@ export async function applySurveyRewards(options: {
   const results: SurveyMatchResult[] = []
   let awarded = 0
   let alreadyAwarded = 0
+  let atCap = 0
   let skippedZero = 0
   let notFound = 0
   let ambiguous = 0
   let coinsAwarded = 0
+
+  // Track in-batch counts so the same student listed twice doesn't exceed the cap.
+  const awardedThisBatch = new Map<string, number>()
 
   for (const row of rows) {
     if (row.score === 0) {
@@ -326,8 +349,13 @@ export async function applySurveyRewards(options: {
     }
 
     const entry = match.entry
-    const already = await hasSurveyBadge(entry.studentId)
-    if (already) {
+    const existingCount = await countSurveyBadges(entry.studentId)
+    const batchExtra = awardedThisBatch.get(entry.studentId) || 0
+    const effectiveCount = existingCount + batchExtra
+
+    const alreadyForSurvey = await hasSurveyBadgeForKey(entry.studentId, surveyKey)
+    if (alreadyForSurvey || batchExtra > 0) {
+      // Same survey key already awarded (DB or earlier duplicate row in this upload).
       alreadyAwarded++
       results.push({
         rawName: row.rawName,
@@ -336,14 +364,33 @@ export async function applySurveyRewards(options: {
         status: "already_awarded",
         studentId: entry.studentId,
         studentName: entry.name,
-        message: "Survey badge already earned",
+        surveyCount: existingCount,
+        message: `Already awarded for "${surveyName}" (${existingCount}/${SURVEY_BADGE_LIMIT})`,
       })
       continue
     }
 
+    if (effectiveCount >= SURVEY_BADGE_LIMIT) {
+      atCap++
+      results.push({
+        rawName: row.rawName,
+        score: 100,
+        lineNumber: row.lineNumber,
+        status: "at_cap",
+        studentId: entry.studentId,
+        studentName: entry.name,
+        surveyCount: existingCount,
+        message: `Already has ${SURVEY_BADGE_LIMIT}/${SURVEY_BADGE_LIMIT} survey badges`,
+      })
+      continue
+    }
+
+    const nextCount = effectiveCount + 1
+
     if (dryRun) {
       awarded++
       coinsAwarded += coinAmount
+      awardedThisBatch.set(entry.studentId, batchExtra + 1)
       results.push({
         rawName: row.rawName,
         score: 100,
@@ -352,23 +399,33 @@ export async function applySurveyRewards(options: {
         studentId: entry.studentId,
         studentName: entry.name,
         coinsAwarded: coinAmount,
-        message: `Would award badge + ${coinAmount} coins (preview)`,
+        surveyCount: nextCount,
+        message: `Would award survey ${nextCount}/${SURVEY_BADGE_LIMIT} + ${coinAmount} coins (preview)`,
       })
       continue
     }
 
     try {
+      // period stores the survey key for uniqueness; exam period lives in metadata + coin adjustment.
       const badge = await awardBadge(
         entry.studentId,
         "survey_complete",
-        100,
-        period,
-        sectionNumber,
-        { score: 100, coinsAwarded: coinAmount, source: "survey_upload" },
+        nextCount,
+        surveyKey,
+        "survey",
+        {
+          score: 100,
+          coinsAwarded: coinAmount,
+          source: "survey_upload",
+          surveyName,
+          surveyKey,
+          examPeriod: period,
+          sectionNumber,
+          surveyNumber: nextCount,
+        },
       )
 
       if (!badge) {
-        // Race / unique index: treat as already awarded
         alreadyAwarded++
         results.push({
           rawName: row.rawName,
@@ -377,7 +434,8 @@ export async function applySurveyRewards(options: {
           status: "already_awarded",
           studentId: entry.studentId,
           studentName: entry.name,
-          message: "Survey badge already earned",
+          surveyCount: existingCount,
+          message: `Already awarded for "${surveyName}"`,
         })
         continue
       }
@@ -399,7 +457,7 @@ export async function applySurveyRewards(options: {
           ${period},
           ${sectionNumber},
           ${coinAmount},
-          ${SURVEY_COIN_REASON},
+          ${coinReason},
           ${adminEmail},
           true
         )
@@ -407,6 +465,7 @@ export async function applySurveyRewards(options: {
 
       awarded++
       coinsAwarded += coinAmount
+      awardedThisBatch.set(entry.studentId, batchExtra + 1)
       results.push({
         rawName: row.rawName,
         score: 100,
@@ -415,7 +474,8 @@ export async function applySurveyRewards(options: {
         studentId: entry.studentId,
         studentName: entry.name,
         coinsAwarded: coinAmount,
-        message: `Awarded survey badge + ${coinAmount} coins`,
+        surveyCount: nextCount,
+        message: `Awarded survey ${nextCount}/${SURVEY_BADGE_LIMIT} + ${coinAmount} coins`,
       })
     } catch (error) {
       results.push({
@@ -438,9 +498,12 @@ export async function applySurveyRewards(options: {
     results,
     awarded,
     alreadyAwarded,
+    atCap,
     skippedZero,
     notFound,
     ambiguous,
     coinsAwarded,
+    surveyKey,
+    surveyName,
   }
 }

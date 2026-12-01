@@ -3,7 +3,11 @@
 import { useState } from "react"
 import { Flame, Star, Wand2 } from "lucide-react"
 import { BadgeShield, type ShieldKind } from "@/components/badge-shield"
-import { GRAND_MASTER_COIN_THRESHOLD, SURVEY_COMPLETE_COINS } from "@/lib/badge-constants"
+import {
+  GRAND_MASTER_COIN_THRESHOLD,
+  SURVEY_BADGE_LIMIT,
+  SURVEY_COMPLETE_COINS,
+} from "@/lib/badge-constants"
 import {
   HOLIDAY_BADGE_TYPES,
   holidayBadgeShortName,
@@ -76,14 +80,14 @@ const SLOTS: FixedShelfSlot[] = [
   {
     kind: "survey_complete",
     name: "Survey",
-    requirement: 100,
-    reward: `+${SURVEY_COMPLETE_COINS} coins`,
+    requirement: SURVEY_BADGE_LIMIT,
+    reward: `+${SURVEY_COMPLETE_COINS} each · ${SURVEY_BADGE_LIMIT} max`,
   },
 ]
 
 const SHIELD_CLASS = "relative h-[4.75rem] w-14 drop-shadow-md sm:h-28 sm:w-24"
 
-/** Resting + hover fan transforms for 1–3 stacked shields (index 0 = back). */
+/** Resting + hover fan transforms for stacked shields (index 0 = back). */
 function stackPose(count: number, index: number): { rest: string; fan: string; z: number } {
   const center = "translateX(-50%)"
 
@@ -109,24 +113,17 @@ function stackPose(count: number, index: number): { rest: string; fan: string; z
         }
   }
 
-  if (index === 0) {
-    return {
-      rest: `${center} translate(-12px,-6px) rotate(-11deg)`,
-      fan: `${center} translate(-52px,-18px) rotate(-22deg)`,
-      z: 10,
-    }
-  }
-  if (index === 1) {
-    return {
-      rest: `${center} translate(0,-3px) rotate(0deg)`,
-      fan: `${center} translate(0,-28px) rotate(0deg)`,
-      z: 20,
-    }
-  }
+  // 3–5: even spread so survey stacks still fan cleanly
+  const maxSpread = count >= 5 ? 14 : count === 4 ? 13 : 12
+  const maxFan = count >= 5 ? 58 : count === 4 ? 55 : 52
+  const maxRot = count >= 5 ? 16 : count === 4 ? 14 : 11
+  const maxFanRot = count >= 5 ? 28 : count === 4 ? 25 : 22
+  const t = count === 1 ? 0 : index / (count - 1) // 0..1
+  const offset = (t - 0.5) * 2 // -1..1
   return {
-    rest: `${center} translate(12px,3px) rotate(11deg)`,
-    fan: `${center} translate(52px,-12px) rotate(22deg)`,
-    z: 30,
+    rest: `${center} translate(${offset * maxSpread}px,${Math.abs(offset) * 3 - 4}px) rotate(${offset * maxRot}deg)`,
+    fan: `${center} translate(${offset * maxFan}px,${-12 - Math.abs(offset) * 6}px) rotate(${offset * maxFanRot}deg)`,
+    z: 10 + index * 10,
   }
 }
 
@@ -134,13 +131,15 @@ function StackedSameShields({
   kind,
   unlocked,
   count,
+  maxStack = 3,
 }: {
   kind: Exclude<ShieldKind, "mystery">
   unlocked: boolean
   count: number
+  maxStack?: number
 }) {
   const [fanned, setFanned] = useState(false)
-  const stackCount = unlocked ? Math.max(1, Math.min(count, 3)) : 1
+  const stackCount = unlocked ? Math.max(1, Math.min(count, maxStack)) : 1
   const fannable = unlocked && stackCount > 1
 
   return (
@@ -251,6 +250,10 @@ export function BadgeShelf({
   const tenDayPeriods = new Set(
     badges.filter((b) => b.badge_type === "streak_10_day").map((b) => b.period || b.id || "earned"),
   ).size
+  const surveyCount = Math.min(
+    SURVEY_BADGE_LIMIT,
+    badges.filter((b) => b.badge_type === "survey_complete").length,
+  )
   const unlockedCount = SLOTS.filter((slot) => {
     if (slot.kind === "holiday_slot") return hasAnyHoliday
     return earned.has(slot.kind)
@@ -293,16 +296,24 @@ export function BadgeShelf({
               const stackCount =
                 slot.kind === "streak_10_day"
                   ? Math.min(Math.max(tenDayPeriods, unlocked ? 1 : 0), 3)
-                  : unlocked
-                    ? 1
-                    : 0
+                  : slot.kind === "survey_complete"
+                    ? Math.min(Math.max(surveyCount, unlocked ? 1 : 0), SURVEY_BADGE_LIMIT)
+                    : unlocked
+                      ? 1
+                      : 0
+              const maxStack = slot.kind === "survey_complete" ? SURVEY_BADGE_LIMIT : 3
 
               return (
                 <div
                   key={slot.kind}
                   className="relative z-10 -mb-2.5 flex justify-center overflow-visible sm:-mb-3"
                 >
-                  <StackedSameShields kind={slot.kind} unlocked={unlocked} count={stackCount} />
+                  <StackedSameShields
+                    kind={slot.kind}
+                    unlocked={unlocked}
+                    count={stackCount}
+                    maxStack={maxStack}
+                  />
                 </div>
               )
             })}
@@ -355,31 +366,36 @@ export function BadgeShelf({
 
               const unlocked = earned.has(slot.kind)
               const repeated = slot.kind === "streak_10_day" && tenDayPeriods >= 2
+              const surveyRepeated = slot.kind === "survey_complete" && surveyCount >= 1
               const grandProgress =
                 slot.kind === "grand_master" ? Math.min(semesterCoins, slot.requirement) : 0
               const progress = repeated
                 ? Math.round((Math.min(tenDayPeriods, 3) / 3) * 100)
-                : unlocked
-                  ? 100
-                  : slot.kind === "grand_master"
-                    ? Math.round((grandProgress / slot.requirement) * 100)
-                    : slot.kind === "survey_complete"
-                      ? 0
-                      : Math.min(100, Math.round((maxStreak / slot.requirement) * 100))
+                : surveyRepeated
+                  ? Math.round((surveyCount / SURVEY_BADGE_LIMIT) * 100)
+                  : unlocked
+                    ? 100
+                    : slot.kind === "grand_master"
+                      ? Math.round((grandProgress / slot.requirement) * 100)
+                      : slot.kind === "survey_complete"
+                        ? 0
+                        : Math.min(100, Math.round((maxStreak / slot.requirement) * 100))
               const progressLabel = repeated
                 ? `${Math.min(tenDayPeriods, 3)}/3`
-                : slot.kind === "grand_master"
-                  ? `${Math.min(semesterCoins, slot.requirement)}/${slot.requirement}`
-                  : slot.kind === "survey_complete"
-                    ? unlocked
-                      ? "100/100"
-                      : "0/100"
+                : slot.kind === "survey_complete"
+                  ? `${surveyCount}/${SURVEY_BADGE_LIMIT}`
+                  : slot.kind === "grand_master"
+                    ? `${Math.min(semesterCoins, slot.requirement)}/${slot.requirement}`
                     : `${unlocked ? slot.requirement : Math.min(maxStreak, slot.requirement)}/${slot.requirement}`
               const unlockText = !unlocked
                 ? "Locked"
                 : repeated
                   ? `Unlocked ${Math.min(tenDayPeriods, 3)}×`
-                  : "Unlocked"
+                  : surveyRepeated
+                    ? surveyCount >= SURVEY_BADGE_LIMIT
+                      ? `All ${SURVEY_BADGE_LIMIT} unlocked`
+                      : `Unlocked ${surveyCount}×`
+                    : "Unlocked"
 
               return (
                 <div key={`${slot.kind}-meta`} className="px-0.5 text-center sm:px-1">
@@ -395,9 +411,7 @@ export function BadgeShelf({
                       : slot.kind === "grand_master"
                         ? `${slot.reward} · ${semesterCoins} now`
                         : slot.kind === "survey_complete"
-                          ? unlocked
-                            ? "Course survey done"
-                            : "Score 100 on survey"
+                          ? `+${SURVEY_COMPLETE_COINS} each · ${surveyCount}/${SURVEY_BADGE_LIMIT}`
                           : slot.reward}
                   </p>
                   <div className="mx-auto mt-1.5 max-w-[5.5rem] sm:max-w-[7rem]">
@@ -408,7 +422,7 @@ export function BadgeShelf({
                     <div className="h-1.5 overflow-hidden rounded-full bg-black/10">
                       <div
                         className={`h-full rounded-full ${
-                          unlocked
+                          unlocked && !(slot.kind === "survey_complete" && surveyCount < SURVEY_BADGE_LIMIT)
                             ? "bg-emerald-500"
                             : slot.kind === "streak_10_day"
                               ? "bg-utsa-orange"
@@ -463,14 +477,18 @@ export function BadgeShelf({
           </div>
         )}
 
-        {earned.has("survey_complete") && (
+        {surveyCount > 0 && (
           <div className="mt-3 flex items-center gap-2 rounded-md border border-sky-200 bg-sky-50 px-3 py-2">
             <span className="text-sm" aria-hidden>
               📋
             </span>
             <p className="text-xs text-sky-950">
-              <span className="font-semibold">Survey Complete unlocked.</span> Thanks for finishing
-              the course survey — bonus coins are on your balance.
+              <span className="font-semibold">
+                {surveyCount >= SURVEY_BADGE_LIMIT
+                  ? `All ${SURVEY_BADGE_LIMIT} survey badges unlocked.`
+                  : `Survey badges: ${surveyCount}/${SURVEY_BADGE_LIMIT}.`}
+              </span>{" "}
+              Each completed survey (score 100) adds +{SURVEY_COMPLETE_COINS} coins.
             </p>
           </div>
         )}

@@ -1,8 +1,9 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { isSession, requireAdmin } from "@/lib/admin-auth"
-import { SURVEY_COMPLETE_COINS } from "@/lib/badge-constants"
+import { SURVEY_BADGE_LIMIT, SURVEY_COMPLETE_COINS } from "@/lib/badge-constants"
 import {
   applySurveyRewards,
+  normalizeSurveyKey,
   parseSurveyScoreText,
 } from "@/lib/survey-rewards"
 
@@ -10,9 +11,9 @@ export const dynamic = "force-dynamic"
 
 /**
  * POST — preview or apply survey completion rewards.
- * Body: { text, period, sectionNumber, coinAmount?, dryRun? }
- * Students with score 100 get the Survey Complete badge + coin adjustment.
- * Score 0 is recorded as skipped. Idempotent per student.
+ * Body: { text, period, sectionNumber, surveyName, dryRun? }
+ * Score 100 → +SURVEY_COMPLETE_COINS and one survey badge (max SURVEY_BADGE_LIMIT).
+ * Score 0 skipped. Idempotent per student + survey name.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -28,11 +29,8 @@ export async function POST(request: NextRequest) {
     const period = typeof body.period === "string" ? body.period.trim() : ""
     const sectionNumber =
       typeof body.sectionNumber === "string" ? body.sectionNumber.trim() : ""
+    const surveyName = typeof body.surveyName === "string" ? body.surveyName.trim() : ""
     const dryRun = Boolean(body.dryRun)
-    const coinAmount =
-      body.coinAmount === undefined || body.coinAmount === null || body.coinAmount === ""
-        ? SURVEY_COMPLETE_COINS
-        : Number(body.coinAmount)
 
     if (!text.trim()) {
       return NextResponse.json({ error: "Paste a list of student names and scores" }, { status: 400 })
@@ -43,8 +41,11 @@ export async function POST(request: NextRequest) {
     if (!sectionNumber) {
       return NextResponse.json({ error: "Section number is required" }, { status: 400 })
     }
-    if (!Number.isFinite(coinAmount) || coinAmount < 1 || coinAmount > 100) {
-      return NextResponse.json({ error: "Coin amount must be between 1 and 100" }, { status: 400 })
+    if (!surveyName || !normalizeSurveyKey(surveyName)) {
+      return NextResponse.json(
+        { error: "Survey name is required (e.g. Midterm Survey, Survey 3)" },
+        { status: 400 },
+      )
     }
 
     const { rows, errors: parseErrors } = parseSurveyScoreText(text)
@@ -62,7 +63,7 @@ export async function POST(request: NextRequest) {
       rows,
       period,
       sectionNumber,
-      coinAmount: Math.round(coinAmount),
+      surveyName,
       adminEmail: session.displayName,
       dryRun,
     })
@@ -70,7 +71,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       success: true,
       dryRun,
-      coinAmount: Math.round(coinAmount),
+      coinAmount: SURVEY_COMPLETE_COINS,
+      badgeLimit: SURVEY_BADGE_LIMIT,
       period,
       sectionNumber,
       parseErrors,

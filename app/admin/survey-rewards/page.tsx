@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { BadgeShield } from "@/components/badge-shield"
-import { SURVEY_COMPLETE_COINS } from "@/lib/badge-constants"
+import { SURVEY_BADGE_LIMIT, SURVEY_COMPLETE_COINS } from "@/lib/badge-constants"
 import { useHidePII } from "@/hooks/use-hide-pii"
 import { getFakeDataForStudent } from "@/lib/fake-data"
 import {
@@ -39,8 +39,10 @@ type SurveyResponse = {
   success?: boolean
   dryRun?: boolean
   coinAmount?: number
+  surveyName?: string
   awarded?: number
   alreadyAwarded?: number
+  atCap?: number
   skippedZero?: number
   notFound?: number
   ambiguous?: number
@@ -54,7 +56,7 @@ export default function SurveyRewardsPage() {
   const [periods, setPeriods] = useState<Record<string, { name: string }>>({})
   const [period, setPeriod] = useState("")
   const [sectionNumber, setSectionNumber] = useState("")
-  const [coinAmount, setCoinAmount] = useState(String(SURVEY_COMPLETE_COINS))
+  const [surveyName, setSurveyName] = useState("")
   const [text, setText] = useState("")
   const [isLoadingPeriods, setIsLoadingPeriods] = useState(true)
   const [isPreviewing, setIsPreviewing] = useState(false)
@@ -129,9 +131,8 @@ export default function SurveyRewardsPage() {
       setError("Enter a section number.")
       return
     }
-    const coins = Number(coinAmount)
-    if (!Number.isFinite(coins) || coins < 1 || coins > 100) {
-      setError("Coin reward must be between 1 and 100.")
+    if (!surveyName.trim()) {
+      setError("Enter a survey name (e.g. Survey 1, Midterm feedback).")
       return
     }
 
@@ -147,7 +148,7 @@ export default function SurveyRewardsPage() {
           text,
           period,
           sectionNumber: sectionNumber.trim(),
-          coinAmount: Math.round(coins),
+          surveyName: surveyName.trim(),
           dryRun,
         }),
       })
@@ -188,6 +189,8 @@ export default function SurveyRewardsPage() {
         return "bg-emerald-500 text-white hover:bg-emerald-500"
       case "already_awarded":
         return "bg-sky-500 text-white hover:bg-sky-500"
+      case "at_cap":
+        return "bg-amber-500 text-white hover:bg-amber-500"
       case "skipped_zero":
         return "bg-slate-400 text-white hover:bg-slate-400"
       case "not_found":
@@ -204,7 +207,9 @@ export default function SurveyRewardsPage() {
       case "awarded":
         return response?.dryRun ? "Would award" : "Awarded"
       case "already_awarded":
-        return "Already has badge"
+        return "Already for this survey"
+      case "at_cap":
+        return `At ${SURVEY_BADGE_LIMIT} badge cap`
       case "skipped_zero":
         return "Score 0"
       case "not_found":
@@ -231,7 +236,8 @@ export default function SurveyRewardsPage() {
         <div>
           <h1 className="text-xl font-semibold text-utsa-midnight">Survey Rewards</h1>
           <p className="text-sm text-utsa-muted">
-            Upload names with score 100 or 0. Score 100 unlocks the Survey Complete badge and a coin bonus.
+            Score 100 earns +{SURVEY_COMPLETE_COINS} coins and one survey badge. Students can stack up to{" "}
+            {SURVEY_BADGE_LIMIT} survey badges.
           </p>
         </div>
         <BadgeShield kind="survey_complete" unlocked className="h-16 w-14 shrink-0" />
@@ -256,16 +262,31 @@ export default function SurveyRewardsPage() {
           <div className="text-sm text-sky-950">
             <p className="font-medium">How to format the list</p>
             <p className="mt-1 text-sky-900">
-              One student per line: <code className="rounded bg-white/80 px-1">Last, First, 100</code> or{" "}
-              <code className="rounded bg-white/80 px-1">First Last 0</code>. Student IDs work too. Only{" "}
-              <strong>0</strong> or <strong>100</strong> scores are accepted.
+              Give each upload a unique survey name. Score <strong>100</strong> → +{SURVEY_COMPLETE_COINS}{" "}
+              coins + 1 badge (max {SURVEY_BADGE_LIMIT}). Score <strong>0</strong> is skipped. Format:{" "}
+              <code className="rounded bg-white/80 px-1">Last, First, 100</code> or{" "}
+              <code className="rounded bg-white/80 px-1">First Last 0</code>.
             </p>
           </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <div className="space-y-1.5">
-            <Label>Exam period</Label>
+            <Label htmlFor="survey-name">Survey name</Label>
+            <Input
+              id="survey-name"
+              placeholder="e.g. Survey 1"
+              value={surveyName}
+              onChange={(e) => setSurveyName(e.target.value)}
+              disabled={busy}
+              className="border-utsa-border focus-visible:ring-utsa-orange"
+            />
+            <p className="text-xs text-utsa-muted">
+              One badge per survey name · +{SURVEY_COMPLETE_COINS} coins · cap {SURVEY_BADGE_LIMIT}
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <Label>Exam period (for coins)</Label>
             <Select value={period} onValueChange={setPeriod} disabled={busy}>
               <SelectTrigger className="border-utsa-border">
                 <SelectValue placeholder={isLoadingPeriods ? "Loading…" : "Select period"} />
@@ -289,20 +310,6 @@ export default function SurveyRewardsPage() {
               disabled={busy}
               className="border-utsa-border focus-visible:ring-utsa-orange"
             />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="coins">Coins for score 100</Label>
-            <Input
-              id="coins"
-              type="number"
-              min={1}
-              max={100}
-              value={coinAmount}
-              onChange={(e) => setCoinAmount(e.target.value)}
-              disabled={busy}
-              className="border-utsa-border focus-visible:ring-utsa-orange"
-            />
-            <p className="text-xs text-utsa-muted">Default is {SURVEY_COMPLETE_COINS}. Applied once per student.</p>
           </div>
         </div>
 
@@ -401,10 +408,12 @@ export default function SurveyRewardsPage() {
 
           <div className="flex flex-wrap gap-3 border-b border-utsa-border px-3 py-2 text-xs text-utsa-muted">
             <span>
-              {response.dryRun ? "Preview" : "Applied"} · {response.awarded || 0} award
+              {response.dryRun ? "Preview" : "Applied"}
+              {response.surveyName ? ` · ${response.surveyName}` : ""} · {response.awarded || 0} award
               {(response.awarded || 0) === 1 ? "" : "s"}
             </span>
-            <span>{response.alreadyAwarded || 0} already had badge</span>
+            <span>{response.alreadyAwarded || 0} already for this survey</span>
+            <span>{response.atCap || 0} at {SURVEY_BADGE_LIMIT}-badge cap</span>
             <span>{response.skippedZero || 0} scored 0</span>
             <span>{response.notFound || 0} not found</span>
             <span>{response.ambiguous || 0} ambiguous</span>
