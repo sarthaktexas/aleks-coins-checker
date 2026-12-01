@@ -16,12 +16,15 @@ export type SurveyScoreRow = {
   rawName: string
   score: 0 | 100
   lineNumber: number
+  /** Present when parsed from a multi-survey table (column header = survey name). */
+  surveyName?: string
 }
 
 export type SurveyMatchResult = {
   rawName: string
   score: 0 | 100
   lineNumber: number
+  surveyName?: string
   status:
     | "awarded"
     | "already_awarded"
@@ -35,6 +38,14 @@ export type SurveyMatchResult = {
   coinsAwarded?: number
   surveyCount?: number
   message?: string
+}
+
+export type SurveyUploadParseResult = {
+  /** `table` = Name column + survey columns; `lines` = one name+score per line. */
+  mode: "table" | "lines"
+  rows: SurveyScoreRow[]
+  surveyNames: string[]
+  errors: string[]
 }
 
 /** Normalize a human survey name into the badge period key (`survey:slug`). */
@@ -92,6 +103,139 @@ export function nameMatchKeys(name: string): string[] {
   return [...keys]
 }
 
+const NAME_HEADER_RE = /^(name|student\s*name|full\s*name|student|learner|student\s*id|id)$/i
+
+/** Split a CSV line, honoring double-quoted fields (e.g. "Smith, Jordan"). */
+export function parseCsvLine(line: string): string[] {
+  const out: string[] = []
+  let cur = ""
+  let inQuotes = false
+  const raw = String(line || "")
+
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i]
+    if (c === '"') {
+      if (inQuotes && raw[i + 1] === '"') {
+        cur += '"'
+        i++
+        continue
+      }
+      inQuotes = !inQuotes
+      continue
+    }
+    if ((c === "," || c === "\t") && !inQuotes) {
+      out.push(cur.trim())
+      cur = ""
+      continue
+    }
+    cur += c
+  }
+  out.push(cur.trim())
+  return out
+}
+
+function isNameHeader(cell: string): boolean {
+  return NAME_HEADER_RE.test(String(cell || "").trim())
+}
+
+function parseScoreCell(value: string): 0 | 100 | null {
+  const v = String(value || "")
+    .trim()
+    .replace(/%$/, "")
+  if (v === "") return null
+  if (v === "100" || v === "0") return Number(v) as 0 | 100
+  const n = Number(v)
+  if (n === 100 || n === 0) return n
+  return null
+}
+
+/**
+ * Parse pasted text / CSV / Excel-as-CSV.
+ *
+ * Wide table (preferred for multi-survey Excel):
+ *   Name, Survey 1, Survey 2, End of Course
+ *   "Smith, Jordan", 100, 0, 100
+ * → student names from the Name column; each other column header is the survey name.
+ *
+ * Legacy lines:
+ *   Smith, Jordan, 100
+ */
+export function parseSurveyUpload(text: string): SurveyUploadParseResult {
+  const lines = String(text || "").split(/\r?\n/)
+  let headerIndex = -1
+  let headerCells: string[] = []
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i].trim()
+    if (!raw) continue
+    const cells = parseCsvLine(raw)
+    if (cells.some(isNameHeader) && cells.length >= 2) {
+      headerIndex = i
+      headerCells = cells
+      break
+    }
+  }
+
+  if (headerIndex >= 0) {
+    const nameIdx = headerCells.findIndex(isNameHeader)
+    const surveyCols: Array<{ index: number; name: string }> = []
+    for (let c = 0; c < headerCells.length; c++) {
+      if (c === nameIdx) continue
+      const label = headerCells[c].trim()
+      if (!label) continue
+      // Skip generic score-only headers when it's a 2-column Name,Score sheet —
+      // those still count as a survey named from the column if it isn't just "score".
+      surveyCols.push({ index: c, name: label })
+    }
+
+    if (nameIdx >= 0 && surveyCols.length > 0) {
+      const rows: SurveyScoreRow[] = []
+      const errors: string[] = []
+      const surveyNames = surveyCols.map((s) => s.name)
+
+      for (let i = headerIndex + 1; i < lines.length; i++) {
+        const raw = lines[i].trim()
+        if (!raw) continue
+        const cells = parseCsvLine(raw)
+        const rawName = (cells[nameIdx] || "").replace(/^["']|["']$/g, "").trim()
+        if (!rawName) {
+          errors.push(`Line ${i + 1}: missing name in Name column`)
+          continue
+        }
+
+        for (const col of surveyCols) {
+          const cell = cells[col.index] ?? ""
+          if (String(cell).trim() === "") continue // blank = not taken / ignore
+          const score = parseScoreCell(cell)
+          if (score === null) {
+            errors.push(
+              `Line ${i + 1} (${rawName} / ${col.name}): score must be 0 or 100, got "${cell}"`,
+            )
+            continue
+          }
+          rows.push({
+            rawName,
+            score,
+            lineNumber: i + 1,
+            surveyName: col.name,
+          })
+        }
+      }
+
+      return { mode: "table", rows, surveyNames, errors }
+    }
+  }
+
+  // Legacy: one name + score per line (survey name comes from the form).
+  const legacy = parseSurveyScoreText(text)
+  return {
+    mode: "lines",
+    rows: legacy.rows,
+    surveyNames: [],
+    errors: legacy.errors,
+  }
+}
+
 /**
  * Parse pasted text or CSV-ish lines into name + 0/100 score rows.
  * Accepts: "Name, 100", "Name\t100", "Name 100", "id,100"
@@ -109,8 +253,11 @@ export function parseSurveyScoreText(text: string): {
     const raw = lines[i].trim()
     if (!raw) continue
 
-    // Skip common header rows
-    if (/^(name|student|full\s*name|student\s*name)\b/i.test(raw) && /score|grade|result|points/i.test(raw)) {
+    // Skip common header rows (single-survey Name,Score sheets without extra columns)
+    if (
+      /^(name|student|full\s*name|student\s*name)\b/i.test(raw) &&
+      /score|grade|result|points/i.test(raw)
+    ) {
       continue
     }
 
@@ -125,7 +272,7 @@ export function parseSurveyScoreText(text: string): {
   return { rows, errors }
 }
 
-export function parseSurveyScoreLine(line: string): Omit<SurveyScoreRow, "lineNumber"> | null {
+export function parseSurveyScoreLine(line: string): Omit<SurveyScoreRow, "lineNumber" | "surveyName"> | null {
   const trimmed = line.trim()
   if (!trimmed) return null
 
@@ -257,18 +404,7 @@ export function resolveSurveyMatch(
   return { entry: [...candidates.values()][0], status: "matched" }
 }
 
-/**
- * Award survey badge + coins for score-100 students.
- * One badge per survey name (up to SURVEY_BADGE_LIMIT), +SURVEY_COMPLETE_COINS each.
- */
-export async function applySurveyRewards(options: {
-  rows: SurveyScoreRow[]
-  period: string
-  sectionNumber: string
-  surveyName: string
-  adminEmail: string
-  dryRun?: boolean
-}): Promise<{
+export type SurveyRewardSummary = {
   results: SurveyMatchResult[]
   awarded: number
   alreadyAwarded: number
@@ -279,13 +415,33 @@ export async function applySurveyRewards(options: {
   coinsAwarded: number
   surveyKey: string
   surveyName: string
-}> {
+}
+
+/**
+ * Award survey badge + coins for score-100 students.
+ * One badge per survey name (up to SURVEY_BADGE_LIMIT), +SURVEY_COMPLETE_COINS each.
+ *
+ * `priorAwardsInBatch` carries counts from earlier surveys in the same multi-column upload
+ * so the 5-badge cap is respected across columns in one request.
+ */
+export async function applySurveyRewards(options: {
+  rows: SurveyScoreRow[]
+  period: string
+  sectionNumber: string
+  surveyName: string
+  adminEmail: string
+  dryRun?: boolean
+  priorAwardsInBatch?: Map<string, number>
+  /** When false, caller will bust cache once after all surveys. */
+  bustCache?: boolean
+}): Promise<SurveyRewardSummary> {
   const {
     rows,
     period,
     sectionNumber,
     adminEmail,
     dryRun = false,
+    bustCache = true,
   } = options
   const surveyName = String(options.surveyName || "").trim()
   const surveyKey = normalizeSurveyKey(surveyName)
@@ -308,80 +464,98 @@ export async function applySurveyRewards(options: {
   let ambiguous = 0
   let coinsAwarded = 0
 
-  // Track in-batch counts so the same student listed twice doesn't exceed the cap.
-  const awardedThisBatch = new Map<string, number>()
+  // Preview mode can't see DB writes, so track cross-survey awards in-memory.
+  // Live mode relies on countSurveyBadges after each insert (don't double-count).
+  const previewExtra = options.priorAwardsInBatch || new Map<string, number>()
+  const awardedThisSurvey = new Set<string>()
 
   for (const row of rows) {
+    const tagResult = (partial: SurveyMatchResult): SurveyMatchResult => ({
+      ...partial,
+      surveyName,
+    })
+
     if (row.score === 0) {
       skippedZero++
-      results.push({
-        rawName: row.rawName,
-        score: 0,
-        lineNumber: row.lineNumber,
-        status: "skipped_zero",
-        message: "Score 0 — no reward",
-      })
+      results.push(
+        tagResult({
+          rawName: row.rawName,
+          score: 0,
+          lineNumber: row.lineNumber,
+          status: "skipped_zero",
+          message: "Score 0 — no reward",
+        }),
+      )
       continue
     }
 
     const match = resolveSurveyMatch(row.rawName, index)
     if (match.status === "not_found") {
       notFound++
-      results.push({
-        rawName: row.rawName,
-        score: 100,
-        lineNumber: row.lineNumber,
-        status: "not_found",
-        message: match.message,
-      })
+      results.push(
+        tagResult({
+          rawName: row.rawName,
+          score: 100,
+          lineNumber: row.lineNumber,
+          status: "not_found",
+          message: match.message,
+        }),
+      )
       continue
     }
     if (match.status === "ambiguous" || !match.entry) {
       ambiguous++
-      results.push({
-        rawName: row.rawName,
-        score: 100,
-        lineNumber: row.lineNumber,
-        status: "ambiguous",
-        message: match.message,
-      })
+      results.push(
+        tagResult({
+          rawName: row.rawName,
+          score: 100,
+          lineNumber: row.lineNumber,
+          status: "ambiguous",
+          message: match.message,
+        }),
+      )
       continue
     }
 
     const entry = match.entry
     const existingCount = await countSurveyBadges(entry.studentId)
-    const batchExtra = awardedThisBatch.get(entry.studentId) || 0
+    const batchExtra = dryRun ? previewExtra.get(entry.studentId) || 0 : 0
     const effectiveCount = existingCount + batchExtra
 
-    const alreadyForSurvey = await hasSurveyBadgeForKey(entry.studentId, surveyKey)
-    if (alreadyForSurvey || batchExtra > 0) {
-      // Same survey key already awarded (DB or earlier duplicate row in this upload).
+    const alreadyForSurvey =
+      awardedThisSurvey.has(entry.studentId) ||
+      (await hasSurveyBadgeForKey(entry.studentId, surveyKey))
+    if (alreadyForSurvey) {
       alreadyAwarded++
-      results.push({
-        rawName: row.rawName,
-        score: 100,
-        lineNumber: row.lineNumber,
-        status: "already_awarded",
-        studentId: entry.studentId,
-        studentName: entry.name,
-        surveyCount: existingCount,
-        message: `Already awarded for "${surveyName}" (${existingCount}/${SURVEY_BADGE_LIMIT})`,
-      })
+      results.push(
+        tagResult({
+          rawName: row.rawName,
+          score: 100,
+          lineNumber: row.lineNumber,
+          status: "already_awarded",
+          studentId: entry.studentId,
+          studentName: entry.name,
+          surveyCount: effectiveCount,
+          message: `Already awarded for "${surveyName}" (${effectiveCount}/${SURVEY_BADGE_LIMIT})`,
+        }),
+      )
       continue
     }
 
     if (effectiveCount >= SURVEY_BADGE_LIMIT) {
       atCap++
-      results.push({
-        rawName: row.rawName,
-        score: 100,
-        lineNumber: row.lineNumber,
-        status: "at_cap",
-        studentId: entry.studentId,
-        studentName: entry.name,
-        surveyCount: existingCount,
-        message: `Already has ${SURVEY_BADGE_LIMIT}/${SURVEY_BADGE_LIMIT} survey badges`,
-      })
+      results.push(
+        tagResult({
+          rawName: row.rawName,
+          score: 100,
+          lineNumber: row.lineNumber,
+          status: "at_cap",
+          studentId: entry.studentId,
+          studentName: entry.name,
+          surveyCount: effectiveCount,
+          message: `Already has ${SURVEY_BADGE_LIMIT}/${SURVEY_BADGE_LIMIT} survey badges`,
+        }),
+      )
       continue
     }
 
@@ -390,18 +564,21 @@ export async function applySurveyRewards(options: {
     if (dryRun) {
       awarded++
       coinsAwarded += coinAmount
-      awardedThisBatch.set(entry.studentId, batchExtra + 1)
-      results.push({
-        rawName: row.rawName,
-        score: 100,
-        lineNumber: row.lineNumber,
-        status: "awarded",
-        studentId: entry.studentId,
-        studentName: entry.name,
-        coinsAwarded: coinAmount,
-        surveyCount: nextCount,
-        message: `Would award survey ${nextCount}/${SURVEY_BADGE_LIMIT} + ${coinAmount} coins (preview)`,
-      })
+      previewExtra.set(entry.studentId, batchExtra + 1)
+      awardedThisSurvey.add(entry.studentId)
+      results.push(
+        tagResult({
+          rawName: row.rawName,
+          score: 100,
+          lineNumber: row.lineNumber,
+          status: "awarded",
+          studentId: entry.studentId,
+          studentName: entry.name,
+          coinsAwarded: coinAmount,
+          surveyCount: nextCount,
+          message: `Would award survey ${nextCount}/${SURVEY_BADGE_LIMIT} + ${coinAmount} coins (preview)`,
+        }),
+      )
       continue
     }
 
@@ -427,16 +604,18 @@ export async function applySurveyRewards(options: {
 
       if (!badge) {
         alreadyAwarded++
-        results.push({
-          rawName: row.rawName,
-          score: 100,
-          lineNumber: row.lineNumber,
-          status: "already_awarded",
-          studentId: entry.studentId,
-          studentName: entry.name,
-          surveyCount: existingCount,
-          message: `Already awarded for "${surveyName}"`,
-        })
+        results.push(
+          tagResult({
+            rawName: row.rawName,
+            score: 100,
+            lineNumber: row.lineNumber,
+            status: "already_awarded",
+            studentId: entry.studentId,
+            studentName: entry.name,
+            surveyCount: existingCount,
+            message: `Already awarded for "${surveyName}"`,
+          }),
+        )
         continue
       }
 
@@ -465,32 +644,36 @@ export async function applySurveyRewards(options: {
 
       awarded++
       coinsAwarded += coinAmount
-      awardedThisBatch.set(entry.studentId, batchExtra + 1)
-      results.push({
-        rawName: row.rawName,
-        score: 100,
-        lineNumber: row.lineNumber,
-        status: "awarded",
-        studentId: entry.studentId,
-        studentName: entry.name,
-        coinsAwarded: coinAmount,
-        surveyCount: nextCount,
-        message: `Awarded survey ${nextCount}/${SURVEY_BADGE_LIMIT} + ${coinAmount} coins`,
-      })
+      awardedThisSurvey.add(entry.studentId)
+      results.push(
+        tagResult({
+          rawName: row.rawName,
+          score: 100,
+          lineNumber: row.lineNumber,
+          status: "awarded",
+          studentId: entry.studentId,
+          studentName: entry.name,
+          coinsAwarded: coinAmount,
+          surveyCount: nextCount,
+          message: `Awarded survey ${nextCount}/${SURVEY_BADGE_LIMIT} + ${coinAmount} coins`,
+        }),
+      )
     } catch (error) {
-      results.push({
-        rawName: row.rawName,
-        score: 100,
-        lineNumber: row.lineNumber,
-        status: "error",
-        studentId: entry.studentId,
-        studentName: entry.name,
-        message: error instanceof Error ? error.message : String(error),
-      })
+      results.push(
+        tagResult({
+          rawName: row.rawName,
+          score: 100,
+          lineNumber: row.lineNumber,
+          status: "error",
+          studentId: entry.studentId,
+          studentName: entry.name,
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      )
     }
   }
 
-  if (!dryRun && awarded > 0) {
+  if (bustCache && !dryRun && awarded > 0) {
     bustStudentDataCache()
   }
 
@@ -505,5 +688,94 @@ export async function applySurveyRewards(options: {
     coinsAwarded,
     surveyKey,
     surveyName,
+  }
+}
+
+/**
+ * Apply rewards for one or more surveys from a single upload.
+ * Table mode: each column header is a survey name. Lines mode: one surveyName for all rows.
+ */
+export async function applySurveyRewardsFromUpload(options: {
+  rows: SurveyScoreRow[]
+  period: string
+  sectionNumber: string
+  /** Required for legacy line mode; ignored when rows already carry surveyName. */
+  surveyName?: string
+  adminEmail: string
+  dryRun?: boolean
+}): Promise<{
+  results: SurveyMatchResult[]
+  awarded: number
+  alreadyAwarded: number
+  atCap: number
+  skippedZero: number
+  notFound: number
+  ambiguous: number
+  coinsAwarded: number
+  surveys: SurveyRewardSummary[]
+  surveyNames: string[]
+}> {
+  const bySurvey = new Map<string, SurveyScoreRow[]>()
+
+  for (const row of options.rows) {
+    const name = (row.surveyName || options.surveyName || "").trim()
+    if (!name) continue
+    const list = bySurvey.get(name) || []
+    list.push(row)
+    bySurvey.set(name, list)
+  }
+
+  if (bySurvey.size === 0) {
+    throw new Error("No survey names found. Add a Name column with survey columns, or enter a survey name.")
+  }
+
+  const priorAwardsInBatch = new Map<string, number>()
+  const surveys: SurveyRewardSummary[] = []
+  const results: SurveyMatchResult[] = []
+  let awarded = 0
+  let alreadyAwarded = 0
+  let atCap = 0
+  let skippedZero = 0
+  let notFound = 0
+  let ambiguous = 0
+  let coinsAwarded = 0
+
+  for (const [surveyName, rows] of bySurvey) {
+    const summary = await applySurveyRewards({
+      rows,
+      period: options.period,
+      sectionNumber: options.sectionNumber,
+      surveyName,
+      adminEmail: options.adminEmail,
+      dryRun: options.dryRun,
+      priorAwardsInBatch,
+      bustCache: false,
+    })
+    surveys.push(summary)
+    results.push(...summary.results)
+    awarded += summary.awarded
+    alreadyAwarded += summary.alreadyAwarded
+    atCap += summary.atCap
+    skippedZero += summary.skippedZero
+    notFound += summary.notFound
+    ambiguous += summary.ambiguous
+    coinsAwarded += summary.coinsAwarded
+  }
+
+  if (!options.dryRun && awarded > 0) {
+    bustStudentDataCache()
+  }
+
+  return {
+    results,
+    awarded,
+    alreadyAwarded,
+    atCap,
+    skippedZero,
+    notFound,
+    ambiguous,
+    coinsAwarded,
+    surveys,
+    surveyNames: [...bySurvey.keys()],
   }
 }

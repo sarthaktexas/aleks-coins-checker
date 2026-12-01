@@ -2,18 +2,19 @@ import { type NextRequest, NextResponse } from "next/server"
 import { isSession, requireAdmin } from "@/lib/admin-auth"
 import { SURVEY_BADGE_LIMIT, SURVEY_COMPLETE_COINS } from "@/lib/badge-constants"
 import {
-  applySurveyRewards,
+  applySurveyRewardsFromUpload,
   normalizeSurveyKey,
-  parseSurveyScoreText,
+  parseSurveyUpload,
 } from "@/lib/survey-rewards"
 
 export const dynamic = "force-dynamic"
 
 /**
  * POST — preview or apply survey completion rewards.
- * Body: { text, period, sectionNumber, surveyName, dryRun? }
- * Score 100 → +SURVEY_COMPLETE_COINS and one survey badge (max SURVEY_BADGE_LIMIT).
- * Score 0 skipped. Idempotent per student + survey name.
+ * Body: { text, period, sectionNumber, surveyName?, dryRun? }
+ *
+ * Excel/CSV table mode: a Name column + survey columns (column headers = survey names).
+ * Legacy line mode: one name+score per line; requires surveyName.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -33,7 +34,7 @@ export async function POST(request: NextRequest) {
     const dryRun = Boolean(body.dryRun)
 
     if (!text.trim()) {
-      return NextResponse.json({ error: "Paste a list of student names and scores" }, { status: 400 })
+      return NextResponse.json({ error: "Paste or upload a student survey list" }, { status: 400 })
     }
     if (!period) {
       return NextResponse.json({ error: "Exam period is required" }, { status: 400 })
@@ -41,29 +42,41 @@ export async function POST(request: NextRequest) {
     if (!sectionNumber) {
       return NextResponse.json({ error: "Section number is required" }, { status: 400 })
     }
-    if (!surveyName || !normalizeSurveyKey(surveyName)) {
-      return NextResponse.json(
-        { error: "Survey name is required (e.g. Midterm Survey, Survey 3)" },
-        { status: 400 },
-      )
+
+    const parsed = parseSurveyUpload(text)
+
+    if (parsed.mode === "lines") {
+      if (!surveyName || !normalizeSurveyKey(surveyName)) {
+        return NextResponse.json(
+          {
+            error:
+              "Survey name is required for a single-column list. Or upload Excel with a Name column and survey columns.",
+            parseErrors: parsed.errors,
+          },
+          { status: 400 },
+        )
+      }
     }
 
-    const { rows, errors: parseErrors } = parseSurveyScoreText(text)
-    if (rows.length === 0) {
+    if (parsed.rows.length === 0) {
       return NextResponse.json(
         {
-          error: "No valid rows found. Each line needs a name and score 0 or 100.",
-          parseErrors,
+          error:
+            parsed.mode === "table"
+              ? "No valid scores found. Need a Name column and survey columns with 0 or 100."
+              : "No valid rows found. Each line needs a name and score 0 or 100.",
+          parseErrors: parsed.errors,
+          mode: parsed.mode,
         },
         { status: 400 },
       )
     }
 
-    const summary = await applySurveyRewards({
-      rows,
+    const summary = await applySurveyRewardsFromUpload({
+      rows: parsed.rows,
       period,
       sectionNumber,
-      surveyName,
+      surveyName: parsed.mode === "lines" ? surveyName : undefined,
       adminEmail: session.displayName,
       dryRun,
     })
@@ -75,14 +88,17 @@ export async function POST(request: NextRequest) {
       badgeLimit: SURVEY_BADGE_LIMIT,
       period,
       sectionNumber,
-      parseErrors,
+      mode: parsed.mode,
+      parseErrors: parsed.errors,
+      surveyName:
+        summary.surveyNames.length === 1 ? summary.surveyNames[0] : summary.surveyNames.join(", "),
       ...summary,
     })
   } catch (error) {
     console.error("Error applying survey rewards:", error)
     return NextResponse.json(
       {
-        error: "Failed to process survey rewards",
+        error: error instanceof Error ? error.message : "Failed to process survey rewards",
         details: process.env.NODE_ENV === "development" ? (error as Error).message : undefined,
       },
       { status: 500 },

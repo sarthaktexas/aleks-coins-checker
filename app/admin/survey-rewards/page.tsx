@@ -28,6 +28,7 @@ type SurveyResultRow = {
   rawName: string
   score: 0 | 100
   lineNumber: number
+  surveyName?: string
   status: string
   studentId?: string
   studentName?: string
@@ -39,7 +40,9 @@ type SurveyResponse = {
   success?: boolean
   dryRun?: boolean
   coinAmount?: number
+  mode?: "table" | "lines"
   surveyName?: string
+  surveyNames?: string[]
   awarded?: number
   alreadyAwarded?: number
   atCap?: number
@@ -50,6 +53,17 @@ type SurveyResponse = {
   parseErrors?: string[]
   results?: SurveyResultRow[]
   error?: string
+}
+
+function looksLikeSurveyTable(text: string): boolean {
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const cells = trimmed.split(/[,\t]/).map((c) => c.trim().replace(/^"|"$/g, ""))
+    if (cells.length < 2) return false
+    return cells.some((c) => /^(name|student\s*name|full\s*name|student|learner|student\s*id|id)$/i.test(c))
+  }
+  return false
 }
 
 export default function SurveyRewardsPage() {
@@ -105,12 +119,16 @@ export default function SurveyRewardsPage() {
         const sheet = workbook.Sheets[workbook.SheetNames[0]]
         const csv = XLSX.utils.sheet_to_csv(sheet)
         setText(csv)
-        setSuccess(`Loaded ${file.name}. Preview matches before awarding.`)
+        setSuccess(
+          `Loaded ${file.name}. If it has a Name column, each other column is a survey name. Preview before awarding.`,
+        )
         return
       }
       const content = await file.text()
       setText(content)
-      setSuccess(`Loaded ${file.name}. Preview matches before awarding.`)
+      setSuccess(
+        `Loaded ${file.name}. If it has a Name column, each other column is a survey name. Preview before awarding.`,
+      )
     } catch {
       setError("Could not read that file. Try CSV or paste the list instead.")
     }
@@ -120,7 +138,7 @@ export default function SurveyRewardsPage() {
     setError("")
     setSuccess("")
     if (!text.trim()) {
-      setError("Paste a list of student names with scores (0 or 100).")
+      setError("Paste or upload a student survey list.")
       return
     }
     if (!period) {
@@ -131,8 +149,11 @@ export default function SurveyRewardsPage() {
       setError("Enter a section number.")
       return
     }
-    if (!surveyName.trim()) {
-      setError("Enter a survey name (e.g. Survey 1, Midterm feedback).")
+    const tableMode = looksLikeSurveyTable(text)
+    if (!tableMode && !surveyName.trim()) {
+      setError(
+        "Enter a survey name, or upload Excel/CSV with a Name column and survey columns (headers = survey names).",
+      )
       return
     }
 
@@ -148,7 +169,7 @@ export default function SurveyRewardsPage() {
           text,
           period,
           sectionNumber: sectionNumber.trim(),
-          surveyName: surveyName.trim(),
+          surveyName: surveyName.trim() || undefined,
           dryRun,
         }),
       })
@@ -225,8 +246,17 @@ export default function SurveyRewardsPage() {
 
   const sortedResults = useMemo(() => {
     const rows = response?.results || []
-    return [...rows].sort((a, b) => a.lineNumber - b.lineNumber)
+    return [...rows].sort((a, b) => {
+      if (a.lineNumber !== b.lineNumber) return a.lineNumber - b.lineNumber
+      return String(a.surveyName || "").localeCompare(String(b.surveyName || ""))
+    })
   }, [response])
+
+  const showSurveyColumn = useMemo(
+    () =>
+      Boolean(response?.mode === "table" || (response?.surveyNames && response.surveyNames.length > 1)),
+    [response],
+  )
 
   const busy = isPreviewing || isApplying || isLoadingPeriods
 
@@ -236,8 +266,9 @@ export default function SurveyRewardsPage() {
         <div>
           <h1 className="text-xl font-semibold text-utsa-midnight">Survey Rewards</h1>
           <p className="text-sm text-utsa-muted">
-            Score 100 earns +{SURVEY_COMPLETE_COINS} coins and one survey badge. Students can stack up to{" "}
-            {SURVEY_BADGE_LIMIT} survey badges.
+            Score 100 earns +{SURVEY_COMPLETE_COINS} coins and one badge per survey (max {SURVEY_BADGE_LIMIT}).
+            Put all surveys in one Excel — use a <span className="font-medium">Name</span> column; other
+            column headers are the survey names.
           </p>
         </div>
         <BadgeShield kind="survey_complete" unlocked className="h-16 w-14 shrink-0" />
@@ -262,27 +293,29 @@ export default function SurveyRewardsPage() {
           <div className="text-sm text-sky-950">
             <p className="font-medium">How to format the list</p>
             <p className="mt-1 text-sky-900">
-              Give each upload a unique survey name. Score <strong>100</strong> → +{SURVEY_COMPLETE_COINS}{" "}
-              coins + 1 badge (max {SURVEY_BADGE_LIMIT}). Score <strong>0</strong> is skipped. Format:{" "}
-              <code className="rounded bg-white/80 px-1">Last, First, 100</code> or{" "}
-              <code className="rounded bg-white/80 px-1">First Last 0</code>.
+              <strong>Excel / CSV (preferred):</strong>{" "}
+              <code className="rounded bg-white/80 px-1">Name, Survey 1, Survey 2, …</code> with scores{" "}
+              <strong>0</strong> or <strong>100</strong>. Column headers are the survey names.{" "}
+              <strong>Single list:</strong> enter a survey name below and use{" "}
+              <code className="rounded bg-white/80 px-1">Last, First, 100</code>.
             </p>
           </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <div className="space-y-1.5">
-            <Label htmlFor="survey-name">Survey name</Label>
+            <Label htmlFor="survey-name">Survey name (single-list only)</Label>
             <Input
               id="survey-name"
-              placeholder="e.g. Survey 1"
+              placeholder="Optional if Excel has survey columns"
               value={surveyName}
               onChange={(e) => setSurveyName(e.target.value)}
               disabled={busy}
               className="border-utsa-border focus-visible:ring-utsa-orange"
             />
             <p className="text-xs text-utsa-muted">
-              One badge per survey name · +{SURVEY_COMPLETE_COINS} coins · cap {SURVEY_BADGE_LIMIT}
+              Not needed when the file has a Name column + survey columns · +{SURVEY_COMPLETE_COINS}{" "}
+              coins · cap {SURVEY_BADGE_LIMIT}
             </p>
           </div>
           <div className="space-y-1.5">
@@ -342,7 +375,7 @@ export default function SurveyRewardsPage() {
           </div>
           <Textarea
             id="survey-list"
-            placeholder={"Smith, Jordan, 100\nLee, Alex, 0\nPatel, Sam, 100"}
+            placeholder={'Name, Survey 1, Survey 2\n"Smith, Jordan",100,0\n"Lee, Alex",100,100'}
             value={text}
             onChange={(e) => setText(e.target.value)}
             disabled={busy}
@@ -409,10 +442,16 @@ export default function SurveyRewardsPage() {
           <div className="flex flex-wrap gap-3 border-b border-utsa-border px-3 py-2 text-xs text-utsa-muted">
             <span>
               {response.dryRun ? "Preview" : "Applied"}
-              {response.surveyName ? ` · ${response.surveyName}` : ""} · {response.awarded || 0} award
+              {response.mode === "table" ? " · Excel columns" : ""}
+              {response.surveyNames && response.surveyNames.length > 0
+                ? ` · ${response.surveyNames.length} survey${response.surveyNames.length === 1 ? "" : "s"}`
+                : response.surveyName
+                  ? ` · ${response.surveyName}`
+                  : ""}{" "}
+              · {response.awarded || 0} award
               {(response.awarded || 0) === 1 ? "" : "s"}
             </span>
-            <span>{response.alreadyAwarded || 0} already for this survey</span>
+            <span>{response.alreadyAwarded || 0} already awarded</span>
             <span>{response.atCap || 0} at {SURVEY_BADGE_LIMIT}-badge cap</span>
             <span>{response.skippedZero || 0} scored 0</span>
             <span>{response.notFound || 0} not found</span>
@@ -426,6 +465,7 @@ export default function SurveyRewardsPage() {
                 <tr>
                   <th className="px-3 py-2 font-semibold">#</th>
                   <th className="px-3 py-2 font-semibold">Input</th>
+                  {showSurveyColumn && <th className="px-3 py-2 font-semibold">Survey</th>}
                   <th className="px-3 py-2 font-semibold">Score</th>
                   <th className="px-3 py-2 font-semibold">Matched student</th>
                   <th className="px-3 py-2 font-semibold">Status</th>
@@ -442,9 +482,15 @@ export default function SurveyRewardsPage() {
                           studentId: row.studentId || "",
                         }
                   return (
-                    <tr key={`${row.lineNumber}-${row.rawName}`} className="border-t border-utsa-border">
+                    <tr
+                      key={`${row.lineNumber}-${row.surveyName || ""}-${row.rawName}-${row.score}`}
+                      className="border-t border-utsa-border"
+                    >
                       <td className="px-3 py-2 text-utsa-muted">{row.lineNumber}</td>
                       <td className="px-3 py-2 text-utsa-midnight">{hidePII && row.studentId ? display.name : row.rawName}</td>
+                      {showSurveyColumn && (
+                        <td className="px-3 py-2 text-utsa-midnight">{row.surveyName || "—"}</td>
+                      )}
                       <td className="px-3 py-2 font-mono text-utsa-midnight">{row.score}</td>
                       <td className="px-3 py-2 text-utsa-midnight">
                         {row.studentId ? (
