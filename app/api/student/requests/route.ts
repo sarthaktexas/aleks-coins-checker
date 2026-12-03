@@ -3,6 +3,11 @@ import { sql } from "@vercel/postgres"
 import { bustStudentDataCache } from "@/lib/student-cache"
 import { summarizeDailyCoins } from "@/lib/day-credits"
 import { applyOverrideToDay, buildOverridesMap, normalizeOverrideDate } from "@/lib/day-overrides"
+import { getStreakMultiplierStartDate } from "@/lib/badges"
+import {
+  periodSectionKey,
+  totalCoinsAcrossAllPeriods,
+} from "@/lib/period-coins"
 
 export const dynamic = "force-dynamic"
 
@@ -199,13 +204,13 @@ export async function POST(request: NextRequest) {
           }
           
           if (student) {
-            const periodKey = `${row.period}_${row.section_number || 'default'}`
+            const periodKey = periodSectionKey(row.period, row.section_number)
             // Only process the latest upload for each period/section combination
             if (!processedPeriods.has(periodKey)) {
               studentPeriods.push({
                 period: row.period,
-                section: row.section_number || 'default',
-                data: student
+                section: row.section_number || "default",
+                data: student,
               })
               processedPeriods.add(periodKey)
             }
@@ -225,49 +230,46 @@ export async function POST(request: NextRequest) {
         // Create a map of adjustments by period (same as student route)
         const adjustmentsByPeriod = new Map<string, number>()
         let globalAdjustments = 0
-        
-        const matchedAdjustmentKeys = new Set<string>()
-        adjustmentsResult.rows.forEach(adj => {
-          if (adj.period === '__GLOBAL__' || adj.period === null || adj.period === undefined) {
+
+        adjustmentsResult.rows.forEach((adj) => {
+          if (adj.period === "__GLOBAL__" || adj.period === null || adj.period === undefined) {
             globalAdjustments += adj.adjustment_amount
           } else {
-            // Period-specific adjustment
-            const key = `${adj.period}_${adj.section_number || 'default'}`
+            const key = periodSectionKey(adj.period, adj.section_number)
             const current = adjustmentsByPeriod.get(key) || 0
             adjustmentsByPeriod.set(key, current + adj.adjustment_amount)
           }
         })
-        
-        // Apply overrides to each period's data and calculate coins (same logic as student route)
-        // For each period: totalCoins = coins + periodAdjustment, then sum all periods
-        let totalCoinsFromPeriods = 0
+
+        const multiplierFromDate = await getStreakMultiplierStartDate(normalizedStudentId)
+
+        // Apply overrides and use the same cross-period formula as the student portal /
+        // admin coin totals (2x + matched/unmatched period adj + global redemptions).
+        const periodInputs: Array<{
+          period: string
+          section: string
+          dailyLog: DailyLog[]
+        }> = []
         for (const periodData of studentPeriods) {
-          // Apply overrides to this period's data
           const tempStudentData: StudentData = { [normalizedStudentId]: periodData.data }
-          const overriddenData = await applyOverridesToStudentData(tempStudentData, normalizedStudentId)
+          const overriddenData = await applyOverridesToStudentData(
+            tempStudentData,
+            normalizedStudentId,
+          )
           const studentWithOverrides = overriddenData[normalizedStudentId]
-          
-          if (studentWithOverrides) {
-            // Get period-specific adjustment for this period (same as student route)
-            const periodKey = `${periodData.period}_${periodData.section}`
-            matchedAdjustmentKeys.add(periodKey)
-            const periodAdjustment = adjustmentsByPeriod.get(periodKey) || 0
-            
-            // Calculate total coins for this period: coins + period adjustment (same as student route)
-            const periodTotalCoins = (studentWithOverrides.coins || 0) + periodAdjustment
-            totalCoinsFromPeriods += periodTotalCoins
-          }
+          if (!studentWithOverrides) continue
+          periodInputs.push({
+            period: periodData.period,
+            section: periodData.section,
+            dailyLog: studentWithOverrides.dailyLog || [],
+          })
         }
 
-        // Include survey/manual adjustments whose section string didn't match a roster row
-        let unmatchedAdjustments = 0
-        for (const [key, amount] of adjustmentsByPeriod.entries()) {
-          if (!matchedAdjustmentKeys.has(key)) unmatchedAdjustments += amount
-        }
-        
-        // Calculate current total (before this redemption)
-        // Same formula as student route: sum of (period coins + period adjustments) + global adjustments
-        const currentTotal = Math.max(0, totalCoinsFromPeriods + globalAdjustments + unmatchedAdjustments)
+        const { total: currentTotal } = totalCoinsAcrossAllPeriods(
+          periodInputs,
+          adjustmentsByPeriod,
+          { multiplierFromDate, globalAdjustments },
+        )
         
         // Check if student has enough coins
         if (currentTotal < coinDeduction) {

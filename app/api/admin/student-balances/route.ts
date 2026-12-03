@@ -3,7 +3,10 @@ import { sql } from "@vercel/postgres"
 import { isSession, requireAdmin } from "@/lib/admin-auth"
 import { summarizeDailyCoins } from "@/lib/day-credits"
 import { applyOverrideToDay, buildOverridesMap, normalizeOverrideDate } from "@/lib/day-overrides"
-import { periodDisplayCoins } from "@/lib/period-coins"
+import {
+  periodSectionKey,
+  totalCoinsAcrossAllPeriods,
+} from "@/lib/period-coins"
 import { getStreakMultiplierStartDates } from "@/lib/badges"
 import {
   loadSlimStudentRoster,
@@ -161,7 +164,7 @@ async function computeBalances(studentIds: string[]): Promise<{
     if (adj.period === "__GLOBAL__" || adj.period === null || adj.period === undefined) {
       studentAdjustments.global += adj.adjustment_amount
     } else {
-      const periodKey = `${adj.period}_${adj.section_number || "default"}`
+      const periodKey = periodSectionKey(adj.period, adj.section_number)
       const current = studentAdjustments.byPeriod.get(periodKey) || 0
       studentAdjustments.byPeriod.set(periodKey, current + adj.adjustment_amount)
     }
@@ -182,25 +185,31 @@ async function computeBalances(studentIds: string[]): Promise<{
     }
     const multiplierFromDate = multiplierStartByStudent.get(studentId) || null
 
-    let totalCoinsFromPeriods = 0
-
-    for (const periodData of periods) {
+    // Same formula as student portal: 2x + matched period adj + unmatched
+    // survey/manual adj (mismatched section) + global redemptions.
+    const periodInputs = periods.map((periodData) => {
       const studentWithOverrides = applyOverridesToStudent(
         studentId,
         periodData.data,
         overridesMap,
       )
-      const periodKey = `${periodData.period}_${periodData.section}`
-      const periodAdjustment = studentAdjustments.byPeriod.get(periodKey) || 0
-      // Match student portal: 2x from unlock day + period adjustments
-      totalCoinsFromPeriods += periodDisplayCoins(
-        studentWithOverrides.dailyLog || [],
-        multiplierFromDate,
-        periodAdjustment,
-      )
-    }
+      return {
+        period: periodData.period,
+        section: periodData.section,
+        dailyLog: studentWithOverrides.dailyLog || [],
+      }
+    })
 
-    balances[studentId] = Math.max(0, totalCoinsFromPeriods + studentAdjustments.global)
+    const { total } = totalCoinsAcrossAllPeriods(
+      periodInputs,
+      studentAdjustments.byPeriod,
+      {
+        multiplierFromDate,
+        globalAdjustments: studentAdjustments.global,
+      },
+    )
+
+    balances[studentId] = total
     periodCounts[studentId] = periods.length
   }
 
