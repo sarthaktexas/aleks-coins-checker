@@ -2,6 +2,10 @@ import { sql } from "@vercel/postgres"
 import { parsePeriodKey } from "@/lib/exam-periods"
 import { toDateOnly, totalCoinsFromDailyLog } from "@/lib/day-credits"
 import {
+  periodSectionKey,
+  sumUnmatchedPeriodAdjustments,
+} from "@/lib/period-coins"
+import {
   GRAND_MASTER_COIN_THRESHOLD,
   SURVEY_BADGE_LIMIT,
   SURVEY_COMPLETE_COINS,
@@ -570,7 +574,7 @@ export async function getStudentSemesterCoins(studentId: string, periodKey: stri
 
     const latestByPeriodSection = new Map<string, any>()
     for (const row of result.rows) {
-      const key = `${row.period}_${row.section_number}`
+      const key = periodSectionKey(row.period, row.section_number)
       if (!latestByPeriodSection.has(key)) {
         latestByPeriodSection.set(key, row)
       }
@@ -589,7 +593,7 @@ export async function getStudentSemesterCoins(studentId: string, periodKey: stri
           AND period LIKE ${likePattern}
       `
       for (const adj of adjustmentsResult.rows) {
-        const key = `${adj.period}_${adj.section_number}`
+        const key = periodSectionKey(adj.period, adj.section_number)
         adjustmentsByPeriodSection.set(
           key,
           (adjustmentsByPeriodSection.get(key) || 0) + Number(adj.adjustment_amount || 0),
@@ -617,7 +621,7 @@ export async function getStudentSemesterCoins(studentId: string, periodKey: stri
 
       const effectiveLog = dailyLogWithOverrides(normalizedId, student.dailyLog, overrides)
       const periodCoins = totalCoinsFromDailyLog(effectiveLog, multiplierFromDate)
-      const adjKey = `${row.period}_${row.section_number}`
+      const adjKey = periodSectionKey(row.period, row.section_number)
       matchedAdjustmentKeys.add(adjKey)
       const adjustment = adjustmentsByPeriodSection.get(adjKey) || 0
       const periodTotal = periodCoins + adjustment
@@ -626,10 +630,10 @@ export async function getStudentSemesterCoins(studentId: string, periodKey: stri
     }
 
     // Survey/manual adjustments that didn't match a roster section still count once.
-    let unmatched = 0
-    for (const [key, amount] of adjustmentsByPeriodSection.entries()) {
-      if (!matchedAdjustmentKeys.has(key)) unmatched += amount
-    }
+    const unmatched = sumUnmatchedPeriodAdjustments(
+      adjustmentsByPeriodSection,
+      matchedAdjustmentKeys,
+    )
 
     let total = unmatched
     for (const coins of coinsByPeriod.values()) total += coins

@@ -14,7 +14,11 @@ import {
   GRAND_MASTER_COIN_THRESHOLD,
 } from "@/lib/badges"
 import { parsePeriodKey } from "@/lib/exam-periods"
-import { periodDisplayCoins } from "@/lib/period-coins"
+import {
+  periodDisplayCoins,
+  periodSectionKey,
+  sumUnmatchedPeriodAdjustments,
+} from "@/lib/period-coins"
 
 type DailyLog = {
   day: number
@@ -533,8 +537,8 @@ export async function POST(request: NextRequest) {
         globalAdjustments += adj.adjustment_amount
         totalAdjustments += adj.adjustment_amount
       } else {
-        // Period-specific adjustment
-        const key = `${adj.period}_${adj.section_number}`
+        // Period-specific adjustment — same keying as admin totals / redemptions
+        const key = periodSectionKey(adj.period, adj.section_number)
         const current = adjustmentsByPeriod.get(key) || 0
         adjustmentsByPeriod.set(key, current + adj.adjustment_amount)
         totalAdjustments += adj.adjustment_amount
@@ -575,7 +579,7 @@ export async function POST(request: NextRequest) {
       const overriddenData = applyOverridesInMemory(tempStudentData, overrides)
       const studentWithOverrides = overriddenData[normalizedId]
 
-      const periodKey = `${periodData.period}_${periodData.section}`
+      const periodKey = periodSectionKey(periodData.period, periodData.section)
       const adjustment = adjustmentsByPeriod.get(periodKey) || 0
       const periodMetadata = periodMetadataMap.get(periodData.period)
       const periodName =
@@ -623,12 +627,12 @@ export async function POST(request: NextRequest) {
     // Adjustments whose period_section key doesn't match any loaded roster row
     // (e.g. survey coins saved under a slightly different section string) still count.
     const matchedAdjustmentKeys = new Set(
-      periodsData.map((p) => `${p.period}_${p.section}`),
+      periodsData.map((p) => periodSectionKey(p.period, p.section)),
     )
-    let unmatchedAdjustments = 0
-    for (const [key, amount] of adjustmentsByPeriod.entries()) {
-      if (!matchedAdjustmentKeys.has(key)) unmatchedAdjustments += amount
-    }
+    const unmatchedAdjustments = sumUnmatchedPeriodAdjustments(
+      adjustmentsByPeriod,
+      matchedAdjustmentKeys,
+    )
     // Fold unmatched into the most recent period so period UI / "this period" stay consistent.
     if (unmatchedAdjustments !== 0 && periodsData.length > 0) {
       periodsData[0].coinAdjustment =
@@ -650,7 +654,10 @@ export async function POST(request: NextRequest) {
       : (periodInfo?.section_number || 'default')
     
     // Get current period adjustment (includes any unmatched folded into the latest period above)
-    const currentPeriodKey = `${periodInfo?.period || 'Unknown'}_${studentSectionNumber}`
+    const currentPeriodKey = periodSectionKey(
+      periodInfo?.period || "Unknown",
+      studentSectionNumber,
+    )
     let currentPeriodAdjustment = adjustmentsByPeriod.get(currentPeriodKey) || 0
     if (periodsData.length > 0 && periodsData[0].period === (periodInfo?.period || 'Unknown')) {
       currentPeriodAdjustment = periodsData[0].coinAdjustment || 0
